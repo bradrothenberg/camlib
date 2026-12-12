@@ -1721,7 +1721,7 @@ class Roughing:
     entry: StockEdgeEntry | HelicalEntry | RampEntry = StockEdgeEntry()
     clearing_tolerance_mm: float | None = None
     require_part_at_first_depth: bool = False
-    omit_empty_cuts: bool = False
+    omit_empty_cuts: bool | None = None
     region_first: bool = field(default=False, kw_only=True)
     rest_tolerance_mm: float | None = None
     # See Pocket.retract_z_mm/feed_z_mm. Raster, offset and engagement_front.
@@ -1776,11 +1776,13 @@ class Roughing:
             result.pop('contour_tolerance_mm')
         if self.rest_tolerance_mm is None:
             result.pop('rest_tolerance_mm')
-        if type(self.omit_empty_cuts) is not bool:
-            raise ValueError('omit_empty_cuts must be a boolean')
+        if self.omit_empty_cuts is not None and type(self.omit_empty_cuts) is not bool:
+            raise ValueError(
+                'omit_empty_cuts must be a boolean or None (raster and offset clearing leave out empty passes)'
+            )
         if self.region_first is False:
             result.pop('region_first')
-        if not self.omit_empty_cuts:
+        if self.omit_empty_cuts is None:
             result.pop('omit_empty_cuts')
         if self.clearing_tolerance_mm is None:
             result.pop('clearing_tolerance_mm')

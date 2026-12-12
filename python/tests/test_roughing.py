@@ -329,11 +329,15 @@ class RoughingTest(unittest.TestCase):
         with self.assertRaisesRegex(SimulationError, 'unknown variant'):
             run(StockEdgeEntry(), AdaptiveClearing(3, path_strategy='disk_front'))
 
-    def test_empty_cut_policy_is_an_explicit_strict_python_boolean(self):
-        operation = config()['operations'][0]
+    def test_empty_cut_policy_is_the_engines_default_or_a_strict_python_boolean(self):
+        # #609: left out (None), raster and offset clearing leave out passes proven to cut only air; a program that
+        # wants every pass says False, and that is kept.
+        operation = replace(config()['operations'][0], omit_empty_cuts=None)
+        self.assertIsNone(Roughing.__dataclass_fields__['omit_empty_cuts'].default)
         self.assertNotIn('omit_empty_cuts', operation.to_dict())
         self.assertIs(replace(operation, omit_empty_cuts=True).to_dict()['omit_empty_cuts'], True)
-        for value in (1, 'yes', None):
+        self.assertIs(replace(operation, omit_empty_cuts=False).to_dict()['omit_empty_cuts'], False)
+        for value in (1, 'yes', 0):
             with self.assertRaisesRegex(ValueError, 'omit_empty_cuts'):
                 replace(operation, omit_empty_cuts=value).to_dict()
 

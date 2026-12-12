@@ -701,8 +701,11 @@ fn automatic_entry() -> PocketEntry {
 pub struct RoughingOperation<G = SurfaceMesh> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_tolerance_mm: Option<f64>,
-    #[serde(default, skip_serializing_if = "no_part_depth_check")]
-    pub omit_empty_cuts: bool,
+    /// Leave out passes whose whole sweep is proven to cut only air. None (the default): yes for raster and offset
+    /// clearing, which plan whole layers from the stock outline; engagement_front plans every pass from the committed
+    /// stock and takes no such filter (#609).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omit_empty_cuts: Option<bool>,
     /// Try clearing each proven independent enclosed pocket through its depths.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub region_first: bool,
@@ -1318,7 +1321,24 @@ impl RoughingPlan {
                 ("adaptive", Some(phi), Some(w))
             }
         };
-        let margin = 4. * (2. * r + op.radial_allowance_mm) + guard;
+        // How far the clearing region reaches past the stock (#609). Raster and offset clearing plan whole layers
+        // over this region, so anything past what they need is air cut at feed. They need the stock's edge never to
+        // be a wall and a stock-edge entry beside it: a helix of radius h whose cutter disk (r + h) is clear of the
+        // stock (pocket.rs outside_stock_disk, 16 tolerances) and fits inside the region (entry.rs fit_entries).
+        // That is 2 (r + h) past the stock, plus the radial allowance, the floor guard and numerical slack. h is
+        // the entry's own radius or the automatic first choice, r / 2 (entry.rs HelicalEntry::radii with the
+        // pocket's cap of r); a ramp has none. engagement_front plans every pass from the committed stock, so its
+        // region only bounds where it may start; it keeps its own wider reach.
+        let margin = match op.clearing {
+            RoughingClearing::Adaptive { .. } => 4. * (2. * r + op.radial_allowance_mm) + guard,
+            _ => {
+                let helix = op
+                    .entry
+                    .helix()
+                    .map_or(0., |h| h.radius_mm.unwrap_or(r / 2.));
+                2. * (r + helix) + op.radial_allowance_mm + guard + 32. * op.tolerance_mm
+            }
+        };
         let bounds = [
             [spec.min_mm[0] - margin, spec.min_mm[1] - margin],
             [spec.max_mm[0] + margin, spec.max_mm[1] + margin],
@@ -1425,7 +1445,7 @@ impl RoughingPlan {
                 coverage_margin_mm, ..
             } => crate::pocket::validate_offset_margin(r, coverage_margin_mm)?,
             RoughingClearing::Adaptive { .. } => {
-                if op.omit_empty_cuts {
+                if op.omit_empty_cuts == Some(true) {
                     return Err("engagement_front plans every pass from the committed stock; omit_empty_cuts does not apply".into());
                 }
             }
@@ -1670,7 +1690,7 @@ impl RoughingPlan {
                             {
                                 p.enable_exterior_links(feed, radius);
                             }
-                            if op.omit_empty_cuts {
+                            if op.omit_empty_cuts.unwrap_or(true) {
                                 match &mut plan {
                                     LayerPlan::Pocket(p) => p.enable_empty_cuts(),
                                     LayerPlan::Engagement(_) => (),

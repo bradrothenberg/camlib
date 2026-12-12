@@ -298,7 +298,7 @@ fn deep_roughing_of_a_tapered_part_is_cleared_by_the_stock_its_upper_layers_cut(
         stepover_mm: 6.,
         coverage_margin_mm: 0.01,
     };
-    op.omit_empty_cuts = false;
+    op.omit_empty_cuts = Some(false);
     // The 20 mm square boss becomes a diamond frustum: the square turned 45
     // degrees, 20 mm across the flats at the top (Z0) and 40 mm at its foot
     // (Z-78). Its walls are diagonal, so the bounding box of a pass along
@@ -411,7 +411,7 @@ fn drafted_boss(draft_mm: f64, offset: bool) -> StreamManifest {
             coverage_margin_mm: 0.01,
         };
     }
-    op.omit_empty_cuts = false;
+    op.omit_empty_cuts = Some(false);
     for tri in std::sync::Arc::make_mut(&mut op.target.triangles) {
         for p in tri {
             if (p[0] == 30. || p[0] == 50.) && (p[1] == 30. || p[1] == 50.) && p[2] != 0. {
@@ -2007,7 +2007,13 @@ fn scheduled_run(m: &StreamManifest) -> ScheduledRun {
 }
 #[test]
 fn raster_exterior_links_change_only_the_feed_and_keep_committed_stock() {
-    let base = fixture(false);
+    // A link is fed faster only when the whole assembly is clear of the stock. Since #609 the region reaches only
+    // 2 (r + h) past the stock (h the stock-edge helix, r / 2 here), putting row ends and their links r + 2h = 2 mm
+    // out: wholly clear for an assembly no wider than the cutter (radius 1), as here.
+    let mut base = fixture(false);
+    base.tools[0].holders[0].radius_min_mm = 1.;
+    base.tools[0].holders[0].radius_max_mm = 1.;
+    let assembly_radius = 1.;
     let old = scheduled_run(&base);
     let mut auto = base.clone();
     let Operation::Roughing(op) = &mut auto.operations[0] else {
@@ -2033,8 +2039,8 @@ fn raster_exterior_links_change_only_the_feed_and_keep_committed_stock() {
         assert_eq!(b.feed_mm_min, Some(1800.));
         let range = bounds(&b.curve, 0., 1.);
         assert_eq!(b.curve.start()[2], b.curve.end()[2]);
-        assert!((0..2).any(|axis| range[1][axis] + 4. < spec.min_mm[axis]
-            || range[0][axis] - 4. > spec.max_mm[axis]));
+        assert!((0..2).any(|axis| range[1][axis] + assembly_radius < spec.min_mm[axis]
+            || range[0][axis] - assembly_radius > spec.max_mm[axis]));
         changed += 1;
     }
     assert!(changed > 0 && new.nominal < old.nominal);
@@ -2151,8 +2157,10 @@ fn economical_raster_preserves_cuts_whole_part_and_stock_with_half_the_navigatio
         };
         op.clockwise = clockwise;
         op.floor_z_mm = floor;
-        // The golden counts below were taken with the exact shadow.
+        // The golden counts below were taken with the exact shadow, and every pass kept: the routing policies are
+        // compared on whole boundary rings (#609 leaves out empty passes by default).
         op.contour_tolerance_mm = Some(0.);
+        op.omit_empty_cuts = Some(false);
         if angle != 0. {
             for triangle in std::sync::Arc::make_mut(&mut op.target.triangles) {
                 for p in triangle {
@@ -2196,7 +2204,8 @@ fn economical_raster_preserves_cuts_whole_part_and_stock_with_half_the_navigatio
             optimized.motions.len()
         );
         if angle == 0. && clockwise {
-            assert_eq!(nav(&legacy), 1463);
+            // 1463 while the region reached four cutter diameters past the stock (#609).
+            assert_eq!(nav(&legacy), 1547);
             // Both routing policies now reuse committed air during entry. Keep
             // the original frozen cycle target: improving the baseline too must
             // not silently replace the acceptance reference with a new one.
@@ -2713,6 +2722,8 @@ fn empty_cut_policy_preserves_material_pose_entries_and_exposure_across_strategi
             panic!("rough")
         };
         op.clockwise = clockwise;
+        // Every pass kept, against which the default (#609) and the explicit filter are compared.
+        op.omit_empty_cuts = Some(false);
         if strategy == "raster" {
             op.clearing = RoughingClearing::Raster {
                 stepover_mm: 0.8,
@@ -2745,7 +2756,7 @@ fn empty_cut_policy_preserves_material_pose_entries_and_exposure_across_strategi
         let Operation::Roughing(op) = &mut m.operations[0] else {
             unreachable!()
         };
-        op.omit_empty_cuts = true;
+        op.omit_empty_cuts = Some(true);
         let new = scheduled_run(&m);
         let cuts = |run: &ScheduledRun| {
             run.motions
@@ -2831,7 +2842,7 @@ fn actual_cadquery_empty_cutting_changes_only_bounds_not_reachable_material() {
         let mut m = input.clone();
         for op in &mut m.operations {
             if let Operation::Roughing(op) = op {
-                op.omit_empty_cuts = enabled;
+                op.omit_empty_cuts = Some(enabled);
                 // The golden counts below were taken with the exact shadow.
                 op.contour_tolerance_mm = Some(0.);
             }
@@ -2896,8 +2907,9 @@ fn actual_cadquery_empty_cutting_changes_only_bounds_not_reachable_material() {
     // Golden counts from before entry helices were split one turn per motion.
     let ca = continued_entry_turns(a.iter().map(|m| &m.curve));
     let cb = continued_entry_turns(b.iter().map(|m| &m.curve));
-    // Golden counts from before entry helices were split one turn per motion.
-    assert_eq!((a.len() - ca, b.len() - cb), (282, 54));
+    // Golden counts from before entry helices were split one turn per motion. Every pass kept: 90 (282 while the
+    // region reached four cutter diameters past the stock, #609); empty passes left out: 54, as before.
+    assert_eq!((a.len() - ca, b.len() - cb), (90, 54));
     let mut changed = 0;
     for (i, cell) in new.cells().iter().enumerate() {
         let p = new.cell_center(i).unwrap();
@@ -5220,5 +5232,64 @@ fn deep_cavity_layers_enter_on_a_helix_inside_the_cut_above() {
         }
         assert!(minimum_z < -34.7, "offset {offset}: did not reach the floor: {minimum_z}");
         assert!(deep_helices > 0, "offset {offset}: no helical entry deeper than the flutes");
+    }
+}
+
+/// #609: raster and offset roughing go round the stock fully outside it, never further. Every fed move keeps the
+/// cutter's centre within one radius plus the radial allowance (and the floor guard) of the stock: the stock's edge is
+/// no wall, and nothing is cut in the air beyond it. The clearing region used to reach four cutter diameters past
+/// the stock, and its outermost passes ran there at feed.
+#[test]
+fn roughing_passes_stay_within_a_cutter_diameter_of_the_stock() {
+    let cancel = AtomicBool::new(false);
+    for clearing in [
+        serde_json::json!({"kind": "raster", "stepover_mm": 0.8}),
+        serde_json::json!({"kind": "offset", "stepover_mm": 0.8}),
+    ] {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/operations/roughing.json")).unwrap();
+        value["operations"][0]["clearing"] = clearing.clone();
+        // Every pass kept: the region alone bounds how far past the stock the cutter is fed (#609). Its centre goes
+        // at most r + 2h past the stock, h the automatic stock-edge helix (r / 2), plus the radial allowance (0.1),
+        // the floor guard and 32 tolerances (together well under 0.05 here). The region used to reach four cutter
+        // diameters out, putting centres seven radii past the stock.
+        value["operations"][0]["omit_empty_cuts"] = false.into();
+        let m: StreamManifest = serde_json::from_value(value).unwrap();
+        let r = m.tools[0].cutter.diameter_mm / 2.;
+        let reach = r + 2. * (r / 2.) + 0.1 + 0.05;
+        let spec = m.stock.height().unwrap().clone();
+        let prepared = m.tools[0].prepare().unwrap();
+        let mut stock = Stock::new(spec.clone()).unwrap();
+        let mut plan = OperationPlan::prepare_with_stock(
+            m.operations[0].clone(),
+            &m.tools[0],
+            &stock,
+            m.initial_position_mm,
+            1,
+            &cancel,
+        )
+        .unwrap();
+        let mut fed = 0;
+        let mut furthest = 0_f64;
+        while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+            if motion.kind != MoveKind::Rapid && motion.kind != MoveKind::Retract {
+                fed += 1;
+                let [lo, hi] = bounds(&motion.curve, 0., 1.);
+                for (axis, (a, b)) in [(0, (lo[0], hi[0])), (1, (lo[1], hi[1]))] {
+                    furthest = furthest
+                        .max(spec.min_mm[axis] - a)
+                        .max(b - spec.max_mm[axis]);
+                }
+            }
+            let delta = stock
+                .preview_sweep(&prepared, &motion, 1., m.sweep, &cancel)
+                .unwrap();
+            stock.apply_delta(&delta).unwrap();
+        }
+        assert!(fed > 0, "{clearing}");
+        assert!(
+            furthest <= reach,
+            "{clearing}: a fed move's centre is {furthest} mm outside the stock (at most {reach})"
+        );
     }
 }

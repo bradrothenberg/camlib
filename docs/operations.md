@@ -849,7 +849,9 @@ refused with its location: export the mesh with shared edge vertices
   helix that far above the material it meets, never above `feed_z_mm`.
   For raster clearing, optional `link_feed_mm_min` applies only to horizontal
   links with an entire tool assembly sweep outside the original stock
-  footprint. The guide geometry, entry and cutting feeds, and fixture,
+  footprint; since the clearing region reaches only 2 × (cutter radius + helix
+  radius) past the stock, that takes a holder and shank no wider than that
+  band. The guide geometry, entry and cutting feeds, and fixture,
   machine, and posted checks are retained. The report counts promoted
   `exterior_links`. For engagement-front clearing,
   `link_feed_mm_min` (opt-in, on `Roughing`) feeds the stay-down links at
@@ -875,8 +877,15 @@ offset and engagement_front clearing. `RestRoughing` machines only what earlier 
 (`rest_tolerance_mm`, 0.01, is ignored), never repeating strokes proven already
 cleared. Further options:
 
-- `omit_empty_cuts=True` leaves out passes whose whole sweep is proven to cut
-  only air (reported).
+- Raster and offset clearing leave out passes whose whole sweep is proven to cut
+  only air (reported); `omit_empty_cuts=False` keeps every pass. Each layer's
+  clearing region is the stock's outline grown by just what a stock-edge entry
+  needs, 2 × (cutter radius + helix radius) plus the radial allowance (the helix
+  radius is the entry's `radius_mm`, or half the cutter radius when left
+  automatic; a ramp entry adds none): the outermost pass goes round the stock
+  fully outside it and no pass runs further out (#609). `engagement_front` plans
+  its passes from the committed stock and takes no such option
+  (`omit_empty_cuts=True` is refused).
 - `require_part_at_first_depth=True` refuses a first layer above the top of the
   part (face the stock first).
 - `clearing_tolerance_mm` sets the allowed construction error of each layer's
