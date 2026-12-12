@@ -2,21 +2,21 @@
   "name": "roughing-fine-mesh",
   "operations": {
     "rough": {
-      "air_cut_mm": 6439.412,
-      "cut_mm": 7854.987,
-      "cycle_seconds_exact_stop": 550.196,
-      "cycle_seconds_tangent": 527.268,
-      "link_mm": 853.432,
-      "moves": 3278,
+      "air_cut_mm": 457.612,
+      "cut_mm": 1728.915,
+      "cycle_seconds_exact_stop": 169.344,
+      "cycle_seconds_tangent": 156.313,
+      "link_mm": 410.136,
+      "moves": 1723,
       "plunges": 3,
-      "rapid_mm": 200.239,
+      "rapid_mm": 144.045,
       "removed_mm3": 5422.985,
       "retracts": 3
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 550.196,
-    "cycle_seconds_tangent": 527.268,
+    "cycle_seconds_exact_stop": 169.344,
+    "cycle_seconds_tangent": 156.313,
     "material": {
       "leftover_mm3": [
         816.332,
@@ -27,8 +27,8 @@
         0.439
       ]
     },
-    "moves": 3278,
+    "moves": 1723,
     "post_error": null,
-    "posted_blocks": 3301
+    "posted_blocks": 1746
   }
 }

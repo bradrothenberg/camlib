@@ -2,33 +2,33 @@
   "name": "indexable-roughing",
   "operations": {
     "rough": {
-      "air_cut_mm": 24106.969,
-      "cut_mm": 28887.872,
-      "cycle_seconds_exact_stop": 8604.71,
-      "cycle_seconds_tangent": 8604.23,
-      "link_mm": 11147.778,
-      "moves": 918,
+      "air_cut_mm": 2749.674,
+      "cut_mm": 4947.196,
+      "cycle_seconds_exact_stop": 1790.416,
+      "cycle_seconds_tangent": 1789.752,
+      "link_mm": 3104.578,
+      "moves": 564,
       "plunges": 6,
-      "rapid_mm": 313.391,
-      "removed_mm3": 828.912,
+      "rapid_mm": 101.601,
+      "removed_mm3": 828.858,
       "retracts": 6
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 8604.71,
-    "cycle_seconds_tangent": 8604.23,
+    "cycle_seconds_exact_stop": 1790.416,
+    "cycle_seconds_tangent": 1789.752,
     "material": {
       "leftover_mm3": [
         0.853,
-        129.588
+        129.642
       ],
       "overcut_mm3": [
         0.0,
         30.596
       ]
     },
-    "moves": 918,
+    "moves": 564,
     "post_error": null,
-    "posted_blocks": 941
+    "posted_blocks": 587
   }
 }
