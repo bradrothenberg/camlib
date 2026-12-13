@@ -2,12 +2,12 @@
   "name": "roughing-raster",
   "operations": {
     "rough": {
-      "air_cut_mm": 12789.65,
-      "cut_mm": 17271.477,
-      "cycle_seconds_exact_stop": 5190.942,
-      "cycle_seconds_tangent": 5190.192,
-      "link_mm": 11308.885,
-      "moves": 2165,
+      "air_cut_mm": 10865.691,
+      "cut_mm": 15418.862,
+      "cycle_seconds_exact_stop": 4449.5,
+      "cycle_seconds_tangent": 4448.783,
+      "link_mm": 9456.27,
+      "moves": 2006,
       "plunges": 13,
       "rapid_mm": 403.848,
       "removed_mm3": 5803.069,
@@ -15,8 +15,8 @@
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 5190.942,
-    "cycle_seconds_tangent": 5190.192,
+    "cycle_seconds_exact_stop": 4449.5,
+    "cycle_seconds_tangent": 4448.783,
     "material": {
       "leftover_mm3": [
         930.823,
@@ -27,8 +27,8 @@
         83.074
       ]
     },
-    "moves": 2165,
+    "moves": 2006,
     "post_error": null,
-    "posted_blocks": 2188
+    "posted_blocks": 2029
   }
 }

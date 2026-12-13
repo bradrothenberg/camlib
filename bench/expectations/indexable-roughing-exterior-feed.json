@@ -2,12 +2,12 @@
   "name": "indexable-roughing-exterior-feed",
   "operations": {
     "rough": {
-      "air_cut_mm": 2749.674,
-      "cut_mm": 4947.196,
-      "cycle_seconds_exact_stop": 1755.571,
-      "cycle_seconds_tangent": 1754.307,
-      "link_mm": 3104.578,
-      "moves": 564,
+      "air_cut_mm": 2251.058,
+      "cut_mm": 4448.579,
+      "cycle_seconds_exact_stop": 1581.753,
+      "cycle_seconds_tangent": 1580.489,
+      "link_mm": 2605.962,
+      "moves": 540,
       "plunges": 6,
       "rapid_mm": 101.601,
       "removed_mm3": 828.858,
@@ -15,8 +15,8 @@
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 1755.571,
-    "cycle_seconds_tangent": 1754.307,
+    "cycle_seconds_exact_stop": 1581.753,
+    "cycle_seconds_tangent": 1580.489,
     "material": {
       "leftover_mm3": [
         0.853,
@@ -27,8 +27,8 @@
         30.596
       ]
     },
-    "moves": 564,
+    "moves": 540,
     "post_error": null,
-    "posted_blocks": 587
+    "posted_blocks": 563
   }
 }
