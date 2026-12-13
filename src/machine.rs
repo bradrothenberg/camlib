@@ -84,6 +84,11 @@ pub struct ToolCalibration {
 pub struct AllowedContact {
     pub bodies: [String; 2],
     pub reason: String,
+    /// A body allowed to touch `@stock`: the least area (mm²) of one of its
+    /// faces that must meet the stock as the setup starts, the shop's number
+    /// for how much grip the part needs (#561). Absent: any contact will do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_contact_mm2: Option<f64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

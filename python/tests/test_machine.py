@@ -145,6 +145,34 @@ class MachineTest(unittest.TestCase):
         self.assertIn('there is no stock beside it at all', grip[0]['detail'])
         self.assertIn('grip another pair of faces', grip[0]['detail'])
 
+    def test_a_fixture_declared_on_the_stock_must_grip_its_declared_area(self):
+        # #561: the jaw on the stock's +X face (Y100..110, Z0..5) can grip at most 50 mm².
+        p, m = fixture()
+        options = run_options(p, m)
+        declared = options['machine'].crash_model
+
+        def check(minimum):
+            body = MachineBody('jaw', 'fixture', 'workpiece', (Box((110, 100, 0), (115, 110, 5)),), {})
+            contact = AllowedContact(('jaw', '@stock'), 'the jaw clamps', minimum)
+            crash = replace(
+                declared,
+                bodies=(*declared.bodies, body),
+                allowed_contacts=(*declared.allowed_contacts, contact),
+            )
+            with PostedRun(p, **dict(options, machine=replace(options['machine'], crash_model=crash))) as run:
+                return run.check_machine()
+
+        self.assertEqual(check(40)['status'], 'clear')
+        r = check(60)
+        self.assertEqual(r['status'], 'violation', r)
+        grip = [f for f in r['findings'] if f['kind'] == 'fixture_grip']
+        self.assertEqual(len(grip), 1, r)
+        self.assertIn('over at least 60 mm²', grip[0]['detail'])
+        self.assertIn('at most 50 mm²', grip[0]['detail'])
+        # Unset, it is not written: an existing model serializes as before.
+        unset = replace(declared, allowed_contacts=(AllowedContact(('jaw', '@stock'), 'x'),)).to_dict()
+        self.assertNotIn('min_contact_mm2', unset['allowed_contacts'][0])
+
     def test_a_refusal_counts_and_names_moves_and_routes(self):
         def finding(motion_id, route=None):
             return dict(

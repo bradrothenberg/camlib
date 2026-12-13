@@ -217,6 +217,7 @@ fn machine_findings(m: &StreamManifest, moves: &[Motion], rapid_mode: RapidMode)
         allowed_contacts: vec![AllowedContact {
             bodies: ["head".into(), "@tool".into()],
             reason: "mounted at spindle gauge".into(),
+            min_contact_mm2: None,
         }],
         tool_change_routes: [(
             tool.id.clone(),

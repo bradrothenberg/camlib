@@ -189,6 +189,7 @@ fn machine_model(
         allowed_contacts: vec![AllowedContact {
             bodies: ["head".into(), "@tool".into()],
             reason: "mounted at spindle gauge".into(),
+            min_contact_mm2: None,
         }],
         tool_change_routes: [(
             "t1".into(),

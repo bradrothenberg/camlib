@@ -115,3 +115,32 @@ fn a_jaw_on_a_face_the_first_setup_cut_away_meets_no_stock() {
         (false, None)
     );
 }
+
+/// #561: the most area a jaw's face can grip, on the turned stock. The moving jaw on the Y10 face meets the step's
+/// material only from Z6, so with its top at Z7 at most 1 mm of its height over the stock's 10 mm length can grip; at
+/// Z10, 4 mm. The fixed jaw on the solid Y0 face grips its whole 5 mm over 10 mm. A box stock is material all through.
+#[test]
+fn a_jaws_grip_is_bounded_by_the_stock_its_face_can_meet() {
+    let (grid, mesh) = stepped_and_turned();
+    let empty = stretches(&grid, &Emptiness::Mesh(&mesh), &NEVER)
+        .unwrap()
+        .unwrap();
+    let tol = 1e-5;
+    let area = |empty: Option<&[Vec<[f64; 2]>]>, lo: Vec3, hi: Vec3| {
+        face_contact(&grid, empty, [lo, hi], tol, &NEVER).unwrap()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let moving_low = area(Some(&empty), [-5., 10., -20.], [15., 15., 7.]);
+    assert!(near(moving_low, 10.), "{moving_low}");
+    let moving_high = area(Some(&empty), [-5., 10., -20.], [15., 15., 10.]);
+    assert!(near(moving_high, 40.), "{moving_high}");
+    let fixed = area(Some(&empty), [-5., -5., -20.], [15., 0., 5.]);
+    assert!(near(fixed, 50.), "{fixed}");
+    let boxed = area(None, [-5., 10., -20.], [15., 15., 7.]);
+    assert!(near(boxed, 70.), "{boxed}");
+    // A clamp on the top over its whole 10 x 10 mm: the top is solid at Z10 everywhere.
+    let clamp = area(Some(&empty), [0., 0., 10.], [10., 10., 12.]);
+    assert!(near(clamp, 100.), "{clamp}");
+    // A body clear of the stock grips nothing.
+    assert_eq!(area(None, [-5., 11., -20.], [15., 15., 5.]), 0.);
+}

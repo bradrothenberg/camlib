@@ -55,6 +55,9 @@ class ToolCalibration:
 class AllowedContact:
     bodies: tuple
     reason: str
+    # A body allowed to touch @stock: the least area (mm²) of one of its faces that must meet the stock as the setup
+    # starts, the shop's number for how much grip the part needs (#561). None: any contact will do.
+    min_contact_mm2: float | None = None
 
 
 @dataclass(frozen=True)
@@ -100,4 +103,9 @@ class MachineModel:
     options: MachineCheckOptions
 
     def to_dict(self):
-        return asdict(self)
+        result = asdict(self)
+        # Written only when set: a model without it is the model it was.
+        for contact in result['allowed_contacts']:
+            if contact.get('min_contact_mm2') is None:
+                contact.pop('min_contact_mm2', None)
+        return result
