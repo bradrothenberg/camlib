@@ -2,21 +2,21 @@
   "name": "waterline-dense",
   "operations": {
     "finish-levels": {
-      "air_cut_mm": 42.839,
-      "cut_mm": 2938.602,
-      "cycle_seconds_exact_stop": 351.079,
-      "cycle_seconds_tangent": 350.579,
+      "air_cut_mm": 44.304,
+      "cut_mm": 2938.421,
+      "cycle_seconds_exact_stop": 350.992,
+      "cycle_seconds_tangent": 350.456,
       "link_mm": 0.0,
-      "moves": 2362,
-      "plunges": 139,
-      "rapid_mm": 22.437,
+      "moves": 2367,
+      "plunges": 143,
+      "rapid_mm": 11.636,
       "removed_mm3": 63.461,
       "retracts": 2
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 351.079,
-    "cycle_seconds_tangent": 350.579,
+    "cycle_seconds_exact_stop": 350.992,
+    "cycle_seconds_tangent": 350.456,
     "material": {
       "leftover_mm3": [
         33.189,
@@ -27,8 +27,8 @@
         102.248
       ]
     },
-    "moves": 2362,
+    "moves": 2367,
     "post_error": null,
-    "posted_blocks": 2385
+    "posted_blocks": 2390
   }
 }

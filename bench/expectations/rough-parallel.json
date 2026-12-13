@@ -4,31 +4,31 @@
     "parallel": {
       "air_cut_mm": 625.126,
       "cut_mm": 1805.027,
-      "cycle_seconds_exact_stop": 368.715,
-      "cycle_seconds_tangent": 350.876,
+      "cycle_seconds_exact_stop": 368.641,
+      "cycle_seconds_tangent": 350.801,
       "link_mm": 0.0,
       "moves": 3321,
       "plunges": 41,
-      "rapid_mm": 537.634,
+      "rapid_mm": 530.29,
       "removed_mm3": 292.384,
       "retracts": 41
     },
     "rough": {
-      "air_cut_mm": 4530.811,
-      "cut_mm": 6829.209,
-      "cycle_seconds_exact_stop": 1673.655,
-      "cycle_seconds_tangent": 1672.984,
-      "link_mm": 3873.633,
-      "moves": 1168,
+      "air_cut_mm": 4553.261,
+      "cut_mm": 6851.658,
+      "cycle_seconds_exact_stop": 1678.164,
+      "cycle_seconds_tangent": 1677.473,
+      "link_mm": 3896.083,
+      "moves": 1174,
       "plunges": 39,
-      "rapid_mm": 1296.995,
+      "rapid_mm": 1298.408,
       "removed_mm3": 1983.996,
       "retracts": 69
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 2042.37,
-    "cycle_seconds_tangent": 2023.859,
+    "cycle_seconds_exact_stop": 2046.805,
+    "cycle_seconds_tangent": 2028.274,
     "material": {
       "leftover_mm3": [
         0.0,
@@ -39,8 +39,8 @@
         99.569
       ]
     },
-    "moves": 4489,
+    "moves": 4495,
     "post_error": null,
-    "posted_blocks": 4520
+    "posted_blocks": 4526
   }
 }

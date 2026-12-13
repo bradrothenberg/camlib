@@ -2,21 +2,21 @@
   "name": "waterline",
   "operations": {
     "finish-levels": {
-      "air_cut_mm": 31.995,
-      "cut_mm": 417.296,
-      "cycle_seconds_exact_stop": 78.817,
-      "cycle_seconds_tangent": 78.767,
+      "air_cut_mm": 29.056,
+      "cut_mm": 417.283,
+      "cycle_seconds_exact_stop": 78.71,
+      "cycle_seconds_tangent": 78.66,
       "link_mm": 0.0,
-      "moves": 297,
-      "plunges": 84,
-      "rapid_mm": 22.696,
+      "moves": 298,
+      "plunges": 85,
+      "rapid_mm": 11.821,
       "removed_mm3": 57.976,
       "retracts": 2
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 78.817,
-    "cycle_seconds_tangent": 78.767,
+    "cycle_seconds_exact_stop": 78.71,
+    "cycle_seconds_tangent": 78.66,
     "material": {
       "leftover_mm3": [
         33.189,
@@ -27,8 +27,8 @@
         95.094
       ]
     },
-    "moves": 297,
+    "moves": 298,
     "post_error": null,
-    "posted_blocks": 320
+    "posted_blocks": 321
   }
 }

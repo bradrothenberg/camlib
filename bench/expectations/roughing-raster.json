@@ -5,7 +5,7 @@
       "air_cut_mm": 10865.691,
       "cut_mm": 15418.862,
       "cycle_seconds_exact_stop": 4449.5,
-      "cycle_seconds_tangent": 4448.783,
+      "cycle_seconds_tangent": 4448.773,
       "link_mm": 9456.27,
       "moves": 2006,
       "plunges": 13,
@@ -16,15 +16,15 @@
   },
   "toolpath": {
     "cycle_seconds_exact_stop": 4449.5,
-    "cycle_seconds_tangent": 4448.783,
+    "cycle_seconds_tangent": 4448.773,
     "material": {
       "leftover_mm3": [
-        930.823,
+        930.821,
         1468.362
       ],
       "overcut_mm3": [
         0.0,
-        83.074
+        83.073
       ]
     },
     "moves": 2006,

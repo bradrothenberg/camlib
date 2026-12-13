@@ -2,33 +2,33 @@
   "name": "roughing-offset",
   "operations": {
     "rough": {
-      "air_cut_mm": 2653.049,
-      "cut_mm": 6895.945,
-      "cycle_seconds_exact_stop": 1207.221,
-      "cycle_seconds_tangent": 1205.176,
-      "link_mm": 1550.073,
-      "moves": 762,
+      "air_cut_mm": 2631.327,
+      "cut_mm": 6885.644,
+      "cycle_seconds_exact_stop": 1203.096,
+      "cycle_seconds_tangent": 1201.056,
+      "link_mm": 1539.772,
+      "moves": 760,
       "plunges": 5,
       "rapid_mm": 197.291,
-      "removed_mm3": 5781.309,
+      "removed_mm3": 5789.629,
       "retracts": 12
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 1207.221,
-    "cycle_seconds_tangent": 1205.176,
+    "cycle_seconds_exact_stop": 1203.096,
+    "cycle_seconds_tangent": 1201.056,
     "material": {
       "leftover_mm3": [
         930.823,
-        1490.122
+        1481.802
       ],
       "overcut_mm3": [
         0.0,
         83.073
       ]
     },
-    "moves": 762,
+    "moves": 760,
     "post_error": null,
-    "posted_blocks": 785
+    "posted_blocks": 783
   }
 }
