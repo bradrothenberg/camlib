@@ -327,6 +327,11 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// `ParallelPlan::plunge_or_ramp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<crate::entry::PocketEntry>,
+    /// Stretches of a pass where the cutter is proven above the original
+    /// stock top are left out (None or true, #613), reported as
+    /// `empty_cut_mm`; false keeps every pass whole. See `air_runs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omit_empty_cuts: Option<bool>,
 }
 fn default_axis() -> TraverseAxis {
     TraverseAxis::X
@@ -457,6 +462,226 @@ pub(crate) fn slope_limits(what: &str, from: f64, to: f64) -> Result<Option<(f64
     )?;
     Ok((from > 0. || to < 90.).then(|| (from.to_radians(), to.to_radians())))
 }
+/// `air_runs`'s result: the passes kept, and the length and number of the
+/// stretches left out.
+pub(crate) struct AirRuns {
+    pub passes: Vec<Vec<[f64; 2]>>,
+    pub omitted_mm: f64,
+    pub stretches: usize,
+}
+
+/// The XY passes without their stretches that are proven to cut nothing
+/// (#613), with the length left out and the number of stretches.
+///
+/// A 3-axis cutter's tip is a point of the cutter, and the solid stands below
+/// the part's surface at every XY, so the tip can never be lower than the
+/// highest facet over its XY, less the mesh's `surface_error_mm`, plus the
+/// stock to leave (`raise_mm` is the two together). Where that is above
+/// `top_mm` (the original stock top plus a guard), the whole cutter is above
+/// every stock cell there, since stock only loses material. Each facet's height is
+/// linear along a pass segment, so the stretches where it rises above the top
+/// are exact intervals: no sampling. Facets seen edge-on are skipped; their
+/// top edges belong to their neighbours, and skipping them only keeps more.
+/// An air stretch shorter than `min_air_mm` is kept: cutting through it costs
+/// less than a retract, and keeping a move is always safe.
+pub(crate) fn air_runs(
+    passes: Vec<Vec<[f64; 2]>>,
+    mesh: &SurfaceMesh,
+    raise_mm: f64,
+    top_mm: f64,
+    min_air_mm: f64,
+    cancel: &impl CancelSignal,
+) -> Result<AirRuns, String> {
+    struct Facet {
+        v: [[f64; 2]; 3],
+        plane: [f64; 3],
+        lo: [f64; 2],
+        hi: [f64; 2],
+    }
+    let mut facets = Vec::new();
+    for t in mesh.triangles.iter() {
+        if t.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max) + raise_mm <= top_mm {
+            continue;
+        }
+        let (a, b, c) = (t[0], t[1], t[2]);
+        let det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        // z = p x + q y + r through the three vertices (Cramer's rule).
+        let p = ((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1])) / det;
+        let q = ((c[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (c[0] - a[0])) / det;
+        let r = a[2] - p * a[0] - q * a[1];
+        let mut v = [[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]];
+        if det < 0. {
+            v.swap(1, 2);
+        }
+        let lo = [
+            v.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
+            v.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
+        ];
+        let hi = [
+            v.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max),
+            v.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max),
+        ];
+        facets.push(Facet {
+            v,
+            plane: [p, q, r],
+            lo,
+            hi,
+        });
+    }
+    if facets.is_empty() {
+        return Ok(AirRuns {
+            passes,
+            omitted_mm: 0.,
+            stretches: 0,
+        });
+    }
+    // A uniform grid over the facets' extent.
+    let lo = [
+        facets.iter().map(|f| f.lo[0]).fold(f64::INFINITY, f64::min),
+        facets.iter().map(|f| f.lo[1]).fold(f64::INFINITY, f64::min),
+    ];
+    let hi = [
+        facets
+            .iter()
+            .map(|f| f.hi[0])
+            .fold(f64::NEG_INFINITY, f64::max),
+        facets
+            .iter()
+            .map(|f| f.hi[1])
+            .fold(f64::NEG_INFINITY, f64::max),
+    ];
+    let n = ((facets.len() as f64).sqrt().ceil() as usize).clamp(1, 256);
+    let size = [
+        ((hi[0] - lo[0]) / n as f64).max(1e-9),
+        ((hi[1] - lo[1]) / n as f64).max(1e-9),
+    ];
+    let cell =
+        |x: f64, axis: usize| (((x - lo[axis]) / size[axis]).floor().max(0.) as usize).min(n - 1);
+    let mut grid: Vec<Vec<u32>> = vec![Vec::new(); n * n];
+    for (k, f) in facets.iter().enumerate() {
+        for j in cell(f.lo[1], 1)..=cell(f.hi[1], 1) {
+            for i in cell(f.lo[0], 0)..=cell(f.hi[0], 0) {
+                grid[j * n + i].push(k as u32);
+            }
+        }
+    }
+    let cross = |u: [f64; 2], w: [f64; 2]| u[0] * w[1] - u[1] * w[0];
+    let mut seen = vec![usize::MAX; facets.len()];
+    let mut visit = 0usize;
+    let mut out = Vec::new();
+    let (mut omitted, mut stretches) = (0f64, 0usize);
+    let mut air: Vec<[f64; 2]> = Vec::new();
+    for pass in passes {
+        if cancel.is_cancelled() {
+            return Err("finishing air check cancelled".into());
+        }
+        let mut run: Vec<[f64; 2]> = Vec::new();
+        for w in pass.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let length = d[0].hypot(d[1]);
+            air.clear();
+            if length > 0.
+                && a[0].max(b[0]) >= lo[0]
+                && a[0].min(b[0]) <= hi[0]
+                && a[1].max(b[1]) >= lo[1]
+                && a[1].min(b[1]) <= hi[1]
+            {
+                visit += 1;
+                for j in cell(a[1].min(b[1]), 1)..=cell(a[1].max(b[1]), 1) {
+                    for i in cell(a[0].min(b[0]), 0)..=cell(a[0].max(b[0]), 0) {
+                        for &k in &grid[j * n + i] {
+                            let k = k as usize;
+                            if seen[k] == visit {
+                                continue;
+                            }
+                            seen[k] = visit;
+                            let f = &facets[k];
+                            let (mut t0, mut t1) = (0f64, 1f64);
+                            // Inside the (counter-clockwise) facet: left of each edge.
+                            for e in 0..3 {
+                                let (p, q) = (f.v[e], f.v[(e + 1) % 3]);
+                                let edge = [q[0] - p[0], q[1] - p[1]];
+                                let f0 = cross(edge, [a[0] - p[0], a[1] - p[1]]);
+                                let slope = cross(edge, d);
+                                if slope == 0. {
+                                    if f0 < 0. {
+                                        t1 = -1.;
+                                    }
+                                } else if slope > 0. {
+                                    t0 = t0.max(-f0 / slope);
+                                } else {
+                                    t1 = t1.min(-f0 / slope);
+                                }
+                            }
+                            // Above the top: plane height + raise > top.
+                            let h0 = f.plane[0] * a[0] + f.plane[1] * a[1] + f.plane[2] + raise_mm
+                                - top_mm;
+                            let dh = f.plane[0] * d[0] + f.plane[1] * d[1];
+                            if dh == 0. {
+                                if h0 <= 0. {
+                                    t1 = -1.;
+                                }
+                            } else if dh > 0. {
+                                t0 = t0.max(-h0 / dh);
+                            } else {
+                                t1 = t1.min(-h0 / dh);
+                            }
+                            if t1 > t0 {
+                                air.push([t0, t1]);
+                            }
+                        }
+                    }
+                }
+            }
+            // Merge, then keep air stretches of at least min_air_mm.
+            air.sort_by(|x, y| x[0].total_cmp(&y[0]));
+            let mut merged: Vec<[f64; 2]> = Vec::with_capacity(air.len());
+            for &[s, e] in air.iter() {
+                match merged.last_mut() {
+                    Some(last) if s <= last[1] => last[1] = last[1].max(e),
+                    _ => merged.push([s, e]),
+                }
+            }
+            merged.retain(|[s, e]| (e - s) * length >= min_air_mm);
+            let at = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
+            let mut start = 0f64;
+            for &[s, e] in merged.iter().chain(std::iter::once(&[1., 1.])) {
+                if s > start {
+                    if start > 0. || run.is_empty() {
+                        if run.len() >= 2 {
+                            out.push(std::mem::take(&mut run));
+                        }
+                        run.clear();
+                        run.push(at(start));
+                    }
+                    run.push(at(s));
+                }
+                if e > s {
+                    omitted += (e - s) * length;
+                    stretches += 1;
+                    if run.len() >= 2 {
+                        out.push(std::mem::take(&mut run));
+                    }
+                    run.clear();
+                }
+                start = e;
+            }
+        }
+        if run.len() >= 2 {
+            out.push(run);
+        }
+    }
+    Ok(AirRuns {
+        passes: out,
+        omitted_mm: omitted,
+        stretches,
+    })
+}
+
 /// Split XY passes into the runs whose samples (at most `spacing` apart)
 /// satisfy `keep`; each run is cut as its own pass.
 pub(crate) fn filter_runs(
@@ -522,6 +747,7 @@ impl<G> ParallelOperation<G> {
         Ok(ParallelOperation {
             limits: self.limits,
             entry: self.entry,
+            omit_empty_cuts: self.omit_empty_cuts,
             id: self.id,
             tool: self.tool,
             surface: f(self.surface)?,
@@ -614,6 +840,15 @@ pub struct ParallelReport {
     /// Geodesic passes: the measured spacing and scallop (#12).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geodesic: Option<geodesic::GeodesicReport>,
+    /// Pass length left out because the cutter there is proven above the
+    /// original stock top (`omit_empty_cuts`, #613), and how many stretches.
+    #[serde(skip_serializing_if = "no_length")]
+    pub empty_cut_mm: f64,
+    #[serde(skip_serializing_if = "no_entries")]
+    pub empty_cut_stretches: usize,
+}
+fn no_length(x: &f64) -> bool {
+    *x == 0.
 }
 fn no_entries(n: &usize) -> bool {
     *n == 0
@@ -1306,18 +1541,41 @@ impl ParallelPlan {
             .filter(|l| !l.is_empty())
             .map(|l| crate::limits::PreparedLimits::new(l, radius, op.tolerance_mm))
             .transpose()?;
-        let rows = if limits.is_some() || rest.is_some() || region_limits.is_some() {
-            if op.pattern.is_raster() {
-                passes = (0..rows)
-                    .map(|row| {
-                        let coordinate =
-                            raster_coordinates.get(row).copied().unwrap_or_else(|| {
-                                raster_coordinate(spec, radius, cross, rows, pitch, row)
-                            });
-                        Self::raster_row(&op, spec, radius, axis, coordinate, row)
-                    })
-                    .collect();
+        // #613: stretches where the cutter is proven above the original
+        // stock top cut nothing. Only facets that can rise above it matter;
+        // with none (the usual finish to size) the passes are unchanged.
+        let air_top = spec.max_mm[2] + guard;
+        let air_raise = op.stock_to_leave_mm - mesh.surface_error_mm;
+        let omit_air = op.omit_empty_cuts != Some(false)
+            && mesh.triangles.iter().any(|t| {
+                t.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max) + air_raise > air_top
+            });
+        let limited = limits.is_some() || rest.is_some() || region_limits.is_some();
+        let raster_passes = op.pattern.is_raster() && (limited || omit_air);
+        if raster_passes {
+            passes = (0..rows)
+                .map(|row| {
+                    let coordinate = raster_coordinates.get(row).copied().unwrap_or_else(|| {
+                        raster_coordinate(spec, radius, cross, rows, pitch, row)
+                    });
+                    Self::raster_row(&op, spec, radius, axis, coordinate, row)
+                })
+                .collect();
+        }
+        let (mut empty_cut_mm, mut empty_cut_stretches) = (0., 0);
+        if omit_air && !passes.is_empty() {
+            let air = air_runs(passes, mesh, air_raise, air_top, radius, cancel)?;
+            passes = air.passes;
+            (empty_cut_mm, empty_cut_stretches) = (air.omitted_mm, air.stretches);
+            if passes.is_empty() {
+                return Err(format!(
+                    "the {} pattern cuts nothing: every pass is above the stock top (stock_to_leave_mm {} over a part at the stock top); finish it with omit_empty_cuts=False, or leave less",
+                    op.pattern.name(),
+                    op.stock_to_leave_mm
+                ));
             }
+        }
+        let rows = if limited {
             let spacing = if op.stepover_mm > 0. {
                 (op.stepover_mm / 2.).min(radius / 4.)
             } else {
@@ -1384,6 +1642,9 @@ impl ParallelPlan {
                 });
             }
             passes.len()
+        } else if raster_passes || !passes.is_empty() {
+            // The pattern's own passes, after any stretches left out above.
+            passes.len()
         } else {
             rows
         };
@@ -1441,6 +1702,8 @@ impl ParallelPlan {
             clearance_proof: "continuous segment clearance against downward-extruded triangles and base with the declared cutter profile; shank/holder above initial stock",
             surface_completion: "not_certified; path excess is bounded, whole-target scallop/unreachable regions require independent stock checks",
             geodesic: geodesic_report,
+            empty_cut_mm,
+            empty_cut_stretches,
         };
         let heights = crate::heights::Heights::resolve(
             op.clearance_z_mm,

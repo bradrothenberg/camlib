@@ -1909,6 +1909,19 @@ climb milling and on the left conventional: `axis="x"` cuts conventional and
 cuts uphill or downhill; that depends on the surface, not on this option.)
 The report has `one_way: true` when it is set.
 
+Stretches of a pass that cut nothing are left out (`omit_empty_cuts`, on by
+default for Parallel and every pattern; `False` keeps every pass whole). A
+3-axis cutter's tip can never be lower than the part's highest facet over its
+XY, less the mesh's `surface_error_mm`, plus `stock_to_leave_mm`. Where that is
+above the original stock top, the whole cutter is above the stock there. A face
+that is the stock's own top finished with stock to leave is the usual case: the
+passes would run that far above it. Each facet's height is linear along a pass
+segment, so those stretches are exact intervals, not samples. An air stretch
+shorter than the cutter radius is kept, since cutting through it costs less
+than a retract. The rest of each pass is cut as its own pass, entered and left
+as slope-limited passes are. The report gives `empty_cut_mm` and
+`empty_cut_stretches` when any are left out (#613).
+
 Set `slope_aware_stepover=True` to use the ball-end raster's `stepover_mm`
 as the flat-surface maximum. Each interval is reduced by the cosine of
 the greatest cross-track facet slope over its proposed strip and cutter

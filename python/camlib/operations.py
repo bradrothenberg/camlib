@@ -134,6 +134,10 @@ class Parallel:
     # stands above the entries, and one that does is refused.
     entry: object | None = None
 
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         _entry_dict(result)
@@ -142,7 +146,7 @@ class Parallel:
             tool=getattr(self.tool, "id", self.tool),
             surface=self.surface.to_dict() if hasattr(self.surface, "to_dict") else self.surface,
         )
-        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm', 'omit_empty_cuts'):
             if result.get(key, 0) is None:
                 result.pop(key)
         for key in ('one_way', 'slope_aware_stepover'):
@@ -175,7 +179,7 @@ def _pattern_dict(op, kind, pattern_fields):
         tool=getattr(op.tool, "id", op.tool),
         surface=op.surface.to_dict() if hasattr(op.surface, "to_dict") else op.surface,
     )
-    for key in ("retract_z_mm", "feed_z_mm", "rest_threshold_mm"):
+    for key in ("retract_z_mm", "feed_z_mm", "rest_threshold_mm", "omit_empty_cuts"):
         if result.get(key, 0) is None:
             result.pop(key)
     _drop_default_slopes(result)
@@ -304,6 +308,10 @@ class Scallop:
 
     intrinsic_spacing: bool = field(default=False, kw_only=True)
 
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         kind = "scallop_intrinsic" if self.intrinsic_spacing else "scallop"
         result = _pattern_dict(self, kind, ("intrinsic_spacing",))
@@ -369,6 +377,10 @@ class Geodesic:
         _geodesic_seed(self.seed)
         if self.mode not in ("contact", "tool_centre"):
             raise ValueError('Geodesic mode must be "contact" or "tool_centre"')
+
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = _pattern_dict(self, "geodesic", ())
@@ -438,6 +450,10 @@ class Pencil:
     # Add one pass on either side, keeping only spans that reach committed rest stock.
     rest_stepover_mm: float | None = None
 
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = _pattern_dict(self, "pencil", ("min_angle_deg", "sample_mm", "rest_stepover_mm"))
         for name in ("sample_mm", "rest_stepover_mm"):
@@ -488,6 +504,10 @@ class Spiral:
 
     fit_arcs: bool = field(default=False, kw_only=True)
 
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         return _pattern_dict(
             self, "spiral", ("center_mm", "inner_radius_mm", "outer_radius_mm", "outward", "clockwise")
@@ -531,6 +551,10 @@ class Radial:
     feed_z_mm: float | None = None
     # Entry where live stock stands above a pass: RampEntry(...), as in Parallel.
     entry: object | None = None
+
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(
@@ -577,6 +601,10 @@ class Morph:
 
     fit_arcs: bool = field(default=False, kw_only=True)
 
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         return _pattern_dict(self, "morph", ("from_path", "to_path"))
 
@@ -616,6 +644,10 @@ class Project:
     entry: object | None = None
 
     fit_arcs: bool = field(default=False, kw_only=True)
+
+    # Stretches where the cutter is proven above the original stock top cut nothing and are left out
+    # (None or True, #613); False keeps every pass whole.
+    omit_empty_cuts: bool | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(self, "project", ("paths",))

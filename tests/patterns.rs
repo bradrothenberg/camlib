@@ -452,3 +452,89 @@ fn rest_finishing_cuts_only_where_the_stock_still_stands_above_the_target() {
     .unwrap();
     assert!(error.contains("rest finishing needs the stock"), "{error}");
 }
+
+/// A dish in the fixture's 16 x 16 x 8 stock: its flat rim is the stock top (Z8) all round a pocket whose walls slope
+/// from the 8 mm opening at Z8 to a 4 mm floor at Z4. Facets counter-clockwise seen from above.
+fn dish() -> camlib::surface::SurfaceMesh {
+    let quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| [[a, b, c], [a, c, d]];
+    let outer = [[0., 0., 8.], [16., 0., 8.], [16., 16., 8.], [0., 16., 8.]];
+    let top = [[4., 4., 8.], [12., 4., 8.], [12., 12., 8.], [4., 12., 8.]];
+    let floor = [[6., 6., 4.], [10., 6., 4.], [10., 10., 4.], [6., 10., 4.]];
+    let mut triangles = Vec::new();
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        triangles.extend(quad(outer[i], outer[j], top[j], top[i]));
+        triangles.extend(quad(top[i], top[j], floor[j], floor[i]));
+    }
+    triangles.extend(quad(floor[0], floor[1], floor[2], floor[3]));
+    camlib::surface::SurfaceMesh {
+        version: 1,
+        units: "mm".into(),
+        triangles: std::sync::Arc::new(triangles),
+        surface_error_mm: 0.,
+        source: serde_json::json!({"model": "dish", "revision": "1"}),
+    }
+}
+
+/// Run a finishing plan on fresh stock of the given top; the motions, the report and the stock it leaves.
+fn run_on_block(m: &StreamManifest, op: ParallelOperation, top: f64) -> (Vec<Motion>, serde_json::Value, Stock) {
+    let cancel = AtomicBool::new(false);
+    let mut spec = m.stock.height().unwrap().clone();
+    spec.max_mm[2] = top;
+    let mut stock = Stock::new(spec).unwrap();
+    let mut plan = ParallelPlan::prepare(op, &m.tools[0], stock.spec(), m.initial_position_mm, 1, &cancel).unwrap();
+    let tool = m.tools[0].prepare().unwrap();
+    let mut motions = vec![];
+    while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+        let d = stock.preview_sweep(&tool, &motion, 1., m.sweep, &cancel).unwrap();
+        stock.apply_delta(&d).unwrap();
+        motions.push(motion);
+    }
+    plan.finish_report(&cancel).unwrap();
+    (motions, serde_json::to_value(plan.report()).unwrap(), stock)
+}
+
+fn fed_mm(motions: &[Motion]) -> f64 {
+    motions.iter().filter(|m| m.kind == MoveKind::Cut).map(|m| {
+        let (a, b) = (m.curve.start(), m.curve.end());
+        ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
+    }).sum()
+}
+
+/// #613: parallel finishing a dish whose rim is the stock top, leaving 0.3 mm: the ball runs 0.3 mm above the stock
+/// over the rim, so those stretches are left out. Independently of the planner's proof, the stock left is the same,
+/// cell for cell, as with every pass kept: nothing left out removed material. With a 0.05 mm skin above the finished
+/// height every move is kept.
+#[test]
+fn passes_over_a_rim_that_is_the_stock_top_are_left_out_and_cut_nothing() {
+    let m = fixture();
+    let mut op = operation(&m, FinishPattern::Raster);
+    op.surface = dish();
+    op.stock_to_leave_mm = 0.3;
+    let (omitted, report, left) = run_on_block(&m, op.clone(), 8.);
+    let (kept, kept_report, kept_left) = run_on_block(&m, ParallelOperation { omit_empty_cuts: Some(false), ..op.clone() }, 8.);
+    assert!(kept_report.get("empty_cut_mm").is_none(), "{kept_report}");
+    let air = report["empty_cut_mm"].as_f64().unwrap();
+    // The rim is three quarters of the stock in plan. The rows are longer over the pocket's sloped walls, and their
+    // ends run a cutter radius past the stock, where no facet proves anything, so a little less of their length.
+    assert!(air > 0.4 * fed_mm(&kept), "{air} of {}", fed_mm(&kept));
+    assert!(fed_mm(&omitted) < 0.6 * fed_mm(&kept), "{} vs {}", fed_mm(&omitted), fed_mm(&kept));
+    // Material a left-out stretch removed would stand higher without it: the cells' upper bounds (the most material
+    // that may remain) agree within the path's own error. The lower bounds (how deep a sweep may have cut) are the
+    // sweeps' conservative envelopes, and a run that now starts at the rim's edge is lifted onto the slope beside it in
+    // other chords, so they may differ within the same error.
+    assert_eq!(left.cells().len(), kept_left.cells().len());
+    let band = op.path_error_mm + op.safety_margin_mm;
+    let (mut upper, mut lower) = (0f64, 0f64);
+    for (a, b) in left.cells().iter().zip(kept_left.cells()) {
+        upper = upper.max((a.upper_mm - b.upper_mm).abs());
+        lower = lower.max((a.lower_mm - b.lower_mm).abs());
+    }
+    eprintln!("stock bounds with and without the left-out stretches: upper differ by at most {upper}, lower by {lower}");
+    assert!(upper <= band, "upper bounds differ by {upper} (lower by {lower}), more than {band}");
+    // A 0.05 mm skin above the finished rim (Z8.3): the ball cuts it, so nothing is left out.
+    let (skin, skin_report, _) = run_on_block(&m, op.clone(), 8.35);
+    let (skin_kept, _, _) = run_on_block(&m, ParallelOperation { omit_empty_cuts: Some(false), ..op }, 8.35);
+    assert!(skin_report.get("empty_cut_mm").is_none(), "{skin_report}");
+    assert_eq!(skin.len(), skin_kept.len());
+}
