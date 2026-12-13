@@ -81,6 +81,16 @@ runtime checks that contact against the current stock bounds. Unresolved
 contact above the limit is refused, with its location and stock/limit heights.
 The source profiles and limits must describe the same assembled combination.
 
+A stepdown equal to `max_depth_of_cut_mm` is accepted, as high-feed mills are
+run at their published maximum. A roughing layer's top carries the stock
+proof's numerical guard (16 × `tolerance_mm` above the layer cut before it, or
+the committed stock's upper bound on the first layer), and that guard is not
+counted as depth of cut. Likewise a cut marks stock as certainly removed only
+from its tip plus the sweep's numerical guard (`tolerance_mm`), so the next
+pass's contact check allows that guard above the maximum and no more. A
+stepdown over the maximum is refused, and so is any move whose contact against
+the current stock bounds reaches higher.
+
 `helical_hole_diameter_mm` is the inclusive **machined hole diameter** range,
 not the tool-center orbit diameter. A shaped cutter can leave different hole
 diameters at different heights. The engine checks an enclosing diameter range:

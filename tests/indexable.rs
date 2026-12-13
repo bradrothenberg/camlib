@@ -253,3 +253,55 @@ fn annular_quarter_arc_at_a_previously_cut_cell_boundary() {
     let delta = stock.preview_sweep(&tool(true).prepare().unwrap(), &m, 1., SweepOptions::default(), &|| false).unwrap();
     assert!(delta.changes().is_empty(), "{:?}", delta.changes());
 }
+
+/// #611: a roughing stepdown equal to the indexable cutter's published maximum depth of cut is accepted. Each layer's
+/// top carries its stock proof's 16-tolerance guard, and that guard is not depth of cut; every move is still swept
+/// through the per-move engagement check against the stock (`stock::indexable`). Independently of that check, the cut
+/// levels are the stepdown's: no layer is more than the maximum depth of cut below the one above (or the stock top).
+/// A stepdown 0.01 mm over the maximum is still refused.
+#[test]
+fn roughing_at_the_maximum_depth_of_cut_plans_and_one_over_it_is_refused() {
+    use camlib::operation::OperationPlan;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let base: StreamManifest =
+        serde_json::from_str(include_str!("../fixtures/operations/roughing-indexable-max-depth.json")).unwrap();
+    for (stepdown, plans) in [(1.0, true), (1.01, false)] {
+        let mut m = base.clone();
+        let camlib::pocket::Operation::Roughing(op) = &mut m.operations[0] else { panic!("a roughing fixture") };
+        op.stepdown_mm = stepdown;
+        let prepared = m.tools[0].prepare().unwrap();
+        let mut stock = Stock::new(m.stock.height().unwrap().clone()).unwrap();
+        let mut levels: Vec<f64> = Vec::new();
+        let outcome = (|| -> Result<(), String> {
+            let mut plan = OperationPlan::prepare_with_stock(
+                m.operations[0].clone(),
+                &m.tools[0],
+                &stock,
+                m.initial_position_mm,
+                1,
+                &cancel,
+            )?;
+            while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel)? {
+                let (a, b) = (motion.curve.start(), motion.curve.end());
+                if motion.kind == MoveKind::Cut && a[2] == b[2] && !levels.iter().any(|z| (z - a[2]).abs() < 1e-3) {
+                    levels.push(a[2]);
+                }
+                let delta = stock.preview_sweep(&prepared, &motion, 1., m.sweep, &cancel)?;
+                stock.apply_delta(&delta)?;
+            }
+            Ok(())
+        })();
+        if plans {
+            outcome.unwrap();
+            levels.sort_by(|a, b| b.total_cmp(a));
+            assert_eq!(levels.len(), 3, "{levels:?}");
+            for (above, level) in std::iter::once(6.).chain(levels.iter().copied()).zip(&levels) {
+                assert!(above - level <= 1. + 1e-3, "{above} -> {level}: {levels:?}");
+            }
+            assert!((levels[2] - 3.).abs() < 1e-3, "{levels:?}");
+        } else {
+            let error = outcome.unwrap_err();
+            assert!(error.contains("max_depth_of_cut_mm") || error.contains("cutting length"), "{error}");
+        }
+    }
+}

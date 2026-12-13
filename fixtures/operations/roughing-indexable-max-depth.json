@@ -1,0 +1,194 @@
+{
+ "initial_position_mm": [
+  0,
+  0,
+  12
+ ],
+ "operations": [
+  {
+   "bottom_allowance_mm": 0,
+   "clearance_z_mm": 12,
+   "clearing": {
+    "kind": "raster",
+    "stepover_mm": 1.5
+   },
+   "clockwise": true,
+   "coolant": "flood",
+   "entry": {
+    "kind": "stock_edge"
+   },
+   "feed_mm_min": 500,
+   "floor_z_mm": 3,
+   "id": "rough",
+   "kind": "roughing",
+   "length_register": 1,
+   "plunge_mm_min": 100,
+   "radial_allowance_mm": 0,
+   "spindle_rpm": 1000,
+   "stepdown_mm": 1.0,
+   "target": {
+    "source": null,
+    "surface_error_mm": 0,
+    "triangles": [
+     [
+      [
+       -10,
+       -8,
+       3
+      ],
+      [
+       10,
+       -8,
+       3
+      ],
+      [
+       10,
+       8,
+       3
+      ]
+     ],
+     [
+      [
+       -10,
+       -8,
+       3
+      ],
+      [
+       10,
+       8,
+       3
+      ],
+      [
+       -10,
+       8,
+       3
+      ]
+     ]
+    ],
+    "units": "mm",
+    "version": 1
+   },
+   "tolerance_mm": 1e-05,
+   "tool": "mill",
+   "tool_number": 1,
+   "top_z_mm": 6,
+   "work_offset": 1
+  }
+ ],
+ "rapid_retracts": true,
+ "run": {
+  "id": "indexable-max-depth",
+  "revision": "indexable-max-depth-1"
+ },
+ "stock": {
+  "cell_size_mm": 0.25,
+  "max_cells": 4294967295,
+  "max_mm": [
+   10,
+   8,
+   6
+  ],
+  "min_mm": [
+   -10,
+   -8,
+   0
+  ],
+  "units": "mm",
+  "version": 1
+ },
+ "sweep": {
+  "chord_error_mm": 0.002,
+  "max_cell_visits": 100000000,
+  "max_changed_cells": 4294967295,
+  "max_scratch_cells": 4294967295,
+  "max_segments": 100000,
+  "max_tip_step_mm": 0.1,
+  "tolerance_mm": 1e-05
+ },
+ "tools": [
+  {
+   "cutter": {
+    "center_cutting": false,
+    "cutting_length_mm": 2,
+    "diameter_mm": 12,
+    "flutes": 3,
+    "id": "inserted",
+    "material": "synthetic",
+    "name": "inserted",
+    "neck": null,
+    "overall_length_mm": 30,
+    "shank_diameter_mm": 6,
+    "shape": {
+     "kind": "indexable",
+     "milling": {
+      "family": "face",
+      "geometry": {
+       "inserts": [
+        {
+         "count": 3,
+         "cutting": {
+          "regions": [
+           {
+            "inner_radius_mm": [
+             2,
+             2
+            ],
+            "kind": "annular_frustum",
+            "outer_radius_mm": [
+             4,
+             6
+            ],
+            "z_mm": [
+             0,
+             2
+            ]
+           }
+          ]
+         },
+         "id": "primary"
+        }
+       ],
+       "noncutting": {
+        "regions": [
+         {
+          "inner_radius_mm": [
+           0,
+           0
+          ],
+          "kind": "annular_frustum",
+          "outer_radius_mm": [
+           5,
+           5
+          ],
+          "z_mm": [
+           2.5,
+           10
+          ]
+         }
+        ]
+       }
+      },
+      "helical_hole_diameter_mm": [
+       14,
+       18
+      ],
+      "max_depth_of_cut_mm": 1,
+      "max_ramp_angle_deg": 3
+     }
+    }
+   },
+   "gauge_length_mm": 40,
+   "holders": [
+    {
+     "radius_max_mm": 6,
+     "radius_min_mm": 6,
+     "z_max_mm": 40,
+     "z_min_mm": 15
+    }
+   ],
+   "id": "mill",
+   "stickout_mm": 15
+  }
+ ],
+ "version": 1
+}

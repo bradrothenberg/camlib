@@ -115,7 +115,13 @@ impl Stock {
                         // Noncutting body checks above remain mandatory.
                         continue;
                     }
-                    let cap = chord.a[2].min(chord.b[2]) + milling.max_depth_of_cut_mm;
+                    // A cut marks stock as certainly gone only from its
+                    // tip plus this sweep's numerical guard (`cut.certain`
+                    // below), so a floor cut at the tip is bounded a guard
+                    // above it. That guard is not engagement (#611): a pass a
+                    // full maximum depth of cut below such a floor is
+                    // accepted, and stock any higher is still refused.
+                    let cap = chord.a[2].min(chord.b[2]) + milling.max_depth_of_cut_mm + guard;
                     if has_edge_above_limit
                         && cut
                             .possible

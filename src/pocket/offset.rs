@@ -402,6 +402,7 @@ mod tests {
             1,
             Some(0.01),
             0.,
+            0.,
             &|| false,
         )
         .unwrap();

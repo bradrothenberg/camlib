@@ -110,6 +110,12 @@ impl<G> Operation<G> {
     }
 }
 
+/// The rounding allowed when a caller's numerical reserve is taken off a
+/// depth (#611): a nanometre, far below any machine's resolution; none
+/// without a reserve, so a pocket as authored is compared exactly.
+pub(crate) fn reserve_slack(depth_reserve_mm: f64) -> f64 {
+    if depth_reserve_mm > 0. { 1e-9 } else { 0. }
+}
 impl Operation {
     pub fn id(&self) -> &str {
         match self {
@@ -286,15 +292,25 @@ impl PocketOperation {
     }
     /// Authoring/setup checks independent of whether material remains to cut.
     /// Physical depth/reach and region construction are checked by the planner.
+    ///
+    /// `depth_reserve_mm` is the part of `stepdown_mm` that is the caller's
+    /// numerical reserve, not depth of cut: 0 for a pocket as authored; a
+    /// roughing layer's top includes its stock proof's guard (#611). Its depth
+    /// is a difference of computed heights, so with a reserve the comparison
+    /// allows a nanometre for their rounding (`reserve_slack`). The per-move
+    /// engagement check against the stock stays exact either way.
     pub(crate) fn validate_authoring(
         &self,
         assembly: &ToolAssembly,
         cutter: &crate::tool::Cutter,
         initial: Vec3,
         radius: f64,
+        depth_reserve_mm: f64,
     ) -> Result<(), String> {
         if let Some(m) = cutter.shape.indexable() {
-            if self.stepdown_mm > m.max_depth_of_cut_mm {
+            if self.stepdown_mm - depth_reserve_mm
+                > m.max_depth_of_cut_mm + reserve_slack(depth_reserve_mm)
+            {
                 return Err(format!(
                     "pocket stepdown_mm exceeds max_depth_of_cut_mm {}; reduce stepdown",
                     m.max_depth_of_cut_mm
@@ -1619,6 +1635,7 @@ impl PocketPlan {
             first_motion_id,
             GuideMode::Raster(guide_radius),
             0.,
+            0.,
             cancel,
         )
     }
@@ -1643,6 +1660,7 @@ impl PocketPlan {
             first_motion_id,
             GuideMode::Region,
             0.,
+            0.,
             cancel,
         )
     }
@@ -1662,6 +1680,7 @@ impl PocketPlan {
         first_motion_id: u64,
         coverage_margin_mm: Option<f64>,
         entry_margin_mm: f64,
+        depth_reserve_mm: f64,
         cancel: &impl CancelSignal,
     ) -> Result<Self, String> {
         Self::prepare_core(
@@ -1675,6 +1694,7 @@ impl PocketPlan {
                 None => GuideMode::Raster(None),
             },
             entry_margin_mm,
+            depth_reserve_mm,
             cancel,
         )
     }
@@ -1687,6 +1707,7 @@ impl PocketPlan {
         first_motion_id: u64,
         mode: GuideMode,
         entry_margin_mm: f64,
+        depth_reserve_mm: f64,
         cancel: &impl CancelSignal,
     ) -> Result<Self, String> {
         if cancel.is_cancelled() {
@@ -1710,11 +1731,12 @@ impl PocketPlan {
         if !radius.is_finite() || radius < actual_radius || radius > 2. * actual_radius {
             return Err("invalid adaptive guide radius".into());
         }
-        op.validate_authoring(assembly, cutter, initial, radius)?;
+        op.validate_authoring(assembly, cutter, initial, radius, depth_reserve_mm)?;
         let target = op.floor_z_mm + op.bottom_allowance_mm;
         let reach: [(bool, String); 5] = [
             (
-                op.stepdown_mm <= cutter.cutting_length_mm,
+                op.stepdown_mm - depth_reserve_mm
+                    <= cutter.cutting_length_mm + reserve_slack(depth_reserve_mm),
                 format!(
                     "stepdown_mm {} exceeds the cutting length {}",
                     op.stepdown_mm, cutter.cutting_length_mm

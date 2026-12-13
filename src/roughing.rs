@@ -1536,7 +1536,7 @@ impl RoughingPlan {
             retract_z_mm: op.retract_z_mm,
             feed_z_mm: op.feed_z_mm,
         };
-        template.validate_authoring(tool, prepared_tool.cutter().definition(), initial, r)?;
+        template.validate_authoring(tool, prepared_tool.cutter().definition(), initial, r, 0.)?;
         let raster = matches!(op.clearing, RoughingClearing::Raster { .. });
         let exterior_link = if let Some(feed) = op.link_feed_mm_min.filter(|_| raster) {
             if !feed.is_finite() || !(op.feed_mm_min..=1e6).contains(&feed) {
@@ -1644,6 +1644,7 @@ impl RoughingPlan {
                         };
                     }
                     let cut_depth = layer_spec.max_mm[2] - z;
+                    let depth_reserve = 16. * op.tolerance_mm;
                     // A layer whose tip is the cutting length or more
                     // below the stock top (within the guard) has its shank
                     // proven inside what the layers above cut, its bottom at
@@ -1661,7 +1662,20 @@ impl RoughingPlan {
                     } else {
                         0.
                     };
-                    if cut_depth > tool.cutter.cutting_length_mm {
+                    // The layer's top carries its stock proof's guard
+                    // (16 tolerances above the layer cut before it), and the
+                    // first layer's top is the committed stock's upper bound,
+                    // which a facing pass leaves a tolerance above its floor.
+                    // Neither is depth of cut (#611): a stepdown equal to the
+                    // cutting length, an indexable cutter's published maximum
+                    // depth of cut, is accepted, and one over it refused. The
+                    // guard stays in the stock proof, and every move's real
+                    // engagement is still checked against the stock
+                    // (`stock::indexable`).
+                    if cut_depth - depth_reserve
+                        > tool.cutter.cutting_length_mm
+                            + crate::pocket::reserve_slack(depth_reserve)
+                    {
                         return Err(crate::reach::ReachRefusal::cutting_length(&op.id, &tool.id, layer_spec.max_mm[2], z, tool.cutter.cutting_length_mm).error(format_args!(
                         "roughing layer {i} at Z{z}: actual cut depth {cut_depth} mm exceeds cutting length {} mm; use a smaller stepdown or longer flutes",
                         tool.cutter.cutting_length_mm
@@ -1807,6 +1821,7 @@ impl RoughingPlan {
                                     1,
                                     Some(coverage_margin_mm),
                                     deep_entry_margin,
+                                    depth_reserve,
                                     &cancel,
                                 )?)),
                                 RoughingClearing::Raster { routing, .. } => {
@@ -1818,6 +1833,7 @@ impl RoughingPlan {
                                         1,
                                         None,
                                         deep_entry_margin,
+                                        depth_reserve,
                                         &cancel,
                                     )?;
                                     LayerPlan::Pocket(Box::new(if let Some(policy) = routing {
