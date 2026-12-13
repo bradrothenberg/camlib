@@ -58,6 +58,22 @@ def stream(adaptive=False):
 
 
 class HelicalEntryTest(unittest.TestCase):
+    def test_the_helix_turns_as_the_walls_are_cut(self):
+        # #618: with a clockwise spindle a helix whose stock lies outside it on the right of its travel climbs: it turns
+        # counter-clockwise (positive sweep). By default, as the walls climb; clockwise when the pocket is conventional.
+        for adaptive in (False, True):
+            for sense, sign in ((None, 1), ('conventional', -1)):
+                c = dict(config(adaptive))
+                op = c['operations'][0]
+                c['operations'] = (replace(op, cutting_sense=sense) if sense else op,)
+                sweeps = []
+                with Simulation(**c) as sim:
+                    for update in sim.run_operations():
+                        if not isinstance(update, OperationUpdate) and update.motion['curve']['kind'] == 'helix':
+                            sweeps.append(update.motion['curve']['sweep_rad'])
+                self.assertTrue(sweeps, (adaptive, sense))
+                self.assertTrue(all(s * sign > 0 for s in sweeps), (adaptive, sense, sweeps))
+
     def test_real_cad_both_native_strategies_stream_entries_and_validate_typed_motion(self):
         target = example().target().val()
         self.assertTrue(target.isValid())

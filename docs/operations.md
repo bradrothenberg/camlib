@@ -194,7 +194,9 @@ these tools. Contour supports exterior air entry without tabs.
   runs both ways.
 - Entry: `entry=None` plunges straight down (center-cutting tool required);
   `HelicalEntry(angle_deg=3, radius_mm=None, ...)` ramps in on a helix, written
-  one full turn per G2/G3 block; `StockEdgeEntry()` enters from outside the
+  one full turn per G2/G3 block, turning as the walls are cut (counter-clockwise
+  for climb unless its own `clockwise` says otherwise; before #618 an unset
+  direction turned clockwise, conventional); `StockEdgeEntry()` enters from outside the
   stock where possible, helical otherwise; `RampEntry(angle_deg)` ramps in
   along the cutting path (see [Ramp entry](#ramp-entry-rampentry)), the entry
   for slots and narrow pockets a helix does not fit.

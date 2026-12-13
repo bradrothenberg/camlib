@@ -2065,6 +2065,8 @@ class AdaptivePocket(Pocket):
 
     def to_dict(self):
         pocket = {field: getattr(self, field) for field in Pocket.__dataclass_fields__ if field != "cutting_sense"}
+        # The passes take cutting_sense; the walls' direction and the helix entries follow it (#618).
+        pocket["boundary_clockwise"] = _pocket_clockwise(self.boundary_clockwise, self.cutting_sense)
         pocket.update(
             tool=getattr(self.tool, "id", self.tool),
             region=self.region.to_dict() if hasattr(self.region, "to_dict") else self.region,

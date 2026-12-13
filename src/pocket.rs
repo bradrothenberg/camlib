@@ -2325,7 +2325,11 @@ impl PocketPlan {
                         entry.radius,
                         entry_top,
                         z,
-                        self.operation.boundary_clockwise.unwrap_or(true),
+                        // The helix turns as the walls are cut (#618): unset,
+                        // they climb (outer loops counter-clockwise with a
+                        // clockwise spindle), and so does the helix, its
+                        // stock outside it on the right of its travel.
+                        self.operation.boundary_clockwise.unwrap_or(false),
                         opposite,
                     )?
                     .into_iter()
