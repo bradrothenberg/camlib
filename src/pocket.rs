@@ -2321,12 +2321,19 @@ impl PocketPlan {
             // straight link passes the same source clearance test as the
             // entry's own link to its attachment (#616). Helical entries keep
             // the route: their centre is inside the stock.
+            //
+            // Only when that is faster at worst: the straight link at the
+            // entry feed (it may touch stock, so nothing proves it empty)
+            // against the route at best, wholly at the faster of the entry
+            // and cutting feeds (proven-empty links feed at the latter).
             let mut guided = norm(c, root);
             for curve in &route {
                 guided += curve.prepare(self.operation.tolerance_mm)?.length_mm();
             }
+            let entry_feed = feed.ok_or("missing entry feed")?;
+            let fastest = entry_feed.max(self.operation.feed_mm_min);
             if entry.stock_edge
-                && norm(c, target) < guided
+                && norm(c, target) / entry_feed < guided / fastest
                 && self.link_geometry_fits_radius(c, target, self.radius)
             {
                 entry_line(

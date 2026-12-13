@@ -893,9 +893,10 @@ cleared. Further options:
   own face nothing is beside it to cut, so no pass or link runs round it: a slot
   open at both ends of the stock is entered at its ends, not reached round the
   outside of the block (#612). From a stock-edge entry a layer goes
-  straight to its first pass when that is shorter than following its passes
-  and the straight link keeps the cutter clear of the part, as the entry's own
-  link does; otherwise it follows its passes (#616). Material thinner than the
+  straight to its first pass when that is faster, at the entry feed, than
+  following its passes at the cutting feed, and the straight link keeps the
+  cutter clear of the part as the entry's own link does; otherwise it follows
+  its passes (#616). Material thinner than the
   radial allowance (or the tolerance) between the part and the stock's face is
   left for finishing like any other allowance, and a layer with no material
   outside the part has no passes. With independently bounded pockets the region
