@@ -456,6 +456,28 @@ class OneWayTest(unittest.TestCase):
             signs = {m["curve"]["end"][0] > m["curve"]["start"][0] for m in zigzag if m["kind"] == "cut"}
             self.assertEqual(signs, {True, False})
 
+    def test_cutting_sense_cuts_with_the_uncut_rows_on_its_side(self):
+        # Issue #618. With a clockwise spindle the stock on the right of the travel is climb milled. The stock still
+        # to cut is on the side of the next row, so each row is classified from the rows' own order, not the flags.
+        for sense in ("climb", "conventional"):
+            _, motions, _, _, _, _ = self.run_rows(one_way=True, cutting_sense=sense)
+            rows = []
+            for motion in motions:
+                a, b = motion["curve"]["start"], motion["curve"]["end"]
+                if motion["kind"] == "cut" and a[1] == b[1] and b[0] != a[0]:
+                    if not rows or rows[-1][0] != a[1]:
+                        rows.append([a[1], 0.0])
+                    rows[-1][1] += b[0] - a[0]
+            self.assertGreater(len(rows), 2)
+            for (y, along), (next_y, _) in zip(rows, rows[1:]):
+                self.assertEqual(along * (next_y - y) < 0, sense == "climb", (sense, y, next_y, along))
+        op = example().parallel_job()["operations"][0]
+        with self.assertRaisesRegex(ValueError, "one_way=True"):
+            replace(op, cutting_sense="climb").to_dict()
+        with self.assertRaisesRegex(ValueError, "state one"):
+            replace(op, one_way=True, reverse=True, cutting_sense="conventional").to_dict()
+        self.assertNotIn("cutting_sense", replace(op, one_way=True, cutting_sense="climb").to_dict())
+
     def test_other_patterns_refuse_one_way(self):
         config = example().parallel_job()
         op = config["operations"][0]

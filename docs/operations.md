@@ -26,7 +26,7 @@ machine, so they have no defaults: pass them as keyword arguments.
 | `retract_z_mm` | `clearance_z_mm` | Rapid travel height between passes (Pocket, RestPocket, AdaptivePocket, Roughing, Contour, Chamfer, Facing, TrochoidalSlot, Bore, Parallel, Spiral, Radial, Project, Waterline, Trace) |
 | `feed_z_mm` | `retract_z_mm` | Rapid descent stops here and plunge feed begins; leaving a pass, feed changes to rapid here |
 | `boundary_tolerance_mm` | 0.01 | Allowed construction error of offset boundaries (Contour, Chamfer, Bore, TrochoidalSlot) |
-| `reverse` | off | Run the passes the other way: Facing and Parallel start each pass from the opposite end, Waterline cuts its contours the other way, Contour/Chamfer (`None` = from `cutting_sense`) reverse the loop direction |
+| `reverse` | off | Run the passes the other way: Facing and Parallel start each pass from the opposite end, Waterline cuts its contours the other way (`None` = from `cutting_sense`), Contour/Chamfer (`None` = from `cutting_sense`) reverse the loop direction |
 | `one_way` | off | Parallel: cut every row in the same direction instead of alternating (see [Parallel finishing](#parallel-finishing-parallel)); Facing has `mode="one_way"` |
 
 Heights follow the usual CAM convention: an operation starts and ends at
@@ -97,7 +97,13 @@ Required: `floor_z_mm`, `stepdown_mm`, `stepover_mm`, `clearance_z_mm`.
 Faces the whole rectangular stock top down to `floor_z_mm`, entering from
 outside the stock. Options: `axis` (`"x"`/`"y"`), `mode` (`"zigzag"` or
 `"one_way"`), `entry_air_gap_mm` (1), `edge_overlap_mm` (default 10% of the
-tool diameter), `reverse`. Flat end mills and declared indexable face/high-feed
+tool diameter), `reverse`, `cutting_sense`. Rows step toward the high end of
+the other axis, so one-way rows have the stock still to cut always on one
+side: as with Parallel's one-way rows, along X they cut conventional and
+along Y climb (clockwise spindle), and `reverse=True` swaps each.
+`cutting_sense="climb"` or `"conventional"` sets `reverse` to match; it needs
+`mode="one_way"` (zigzag rows cut both ways) and an explicit axis, and is
+refused otherwise. Flat end mills and declared indexable face/high-feed
 mills. Indexable rows use the profile's floor-cutting width, and each stepdown
 must respect the assembly's maximum depth of cut. See
 [indexable geometry and limits](indexable-geometry.md).
@@ -183,8 +189,9 @@ these tools. Contour supports exterior air entry without tabs.
 
 - Allowances: `radial_allowance_mm`, `bottom_allowance_mm` leave stock on walls/floor.
 - Direction: wall passes are climb milled with a clockwise spindle (pocket walls
-  counter-clockwise, islands clockwise); `boundary_clockwise=True` reverses
-  them. The interior raster runs both ways.
+  counter-clockwise, islands clockwise); `cutting_sense="conventional"` (or
+  the engine's `boundary_clockwise=True`) reverses them. The interior raster
+  runs both ways.
 - Entry: `entry=None` plunges straight down (center-cutting tool required);
   `HelicalEntry(angle_deg=3, radius_mm=None, ...)` ramps in on a helix, written
   one full turn per G2/G3 block; `StockEdgeEntry()` enters from outside the
@@ -661,6 +668,15 @@ Required: `target` (a `SurfaceMesh` of the part, or use
 
 The target follows the [surface mesh input limits](#surface-mesh-inputs),
 including the inclusive 0.1 mm `surface_error_mm` maximum.
+
+Direction: `cutting_sense` is `"climb"` (the default) or `"conventional"`
+milling with a clockwise spindle along the part's walls, as in Pocket and
+Contour. Raster and offset clearing run the part's outline clockwise for
+climb (the engine's `clockwise=False`); with `AdaptiveClearing` it is the
+clearing's own `cutting_sense`, so state it once. `clockwise` is the engine's
+word for the same choice (`True` is conventional): a program that states it
+keeps it, and one that states both must agree. Before #618 a program that
+stated neither was conventional.
 
 Clears stock in Z layers while staying above the part surface plus
 `radial_allowance_mm`/`bottom_allowance_mm`. Each layer protects the part's
@@ -1909,7 +1925,9 @@ direction) from `ZigZag`
 With one-way rows the uncut material is always on the same side of the tool.
 The spindle turns clockwise (M3), so material on the right of the travel is
 climb milling and on the left conventional: `axis="x"` cuts conventional and
-`axis="y"` climb, and `reverse=True` swaps each. (On a slope the ball also
+`axis="y"` climb, and `reverse=True` swaps each. `cutting_sense="climb"` or
+`"conventional"` sets `reverse` to match (it needs `one_way=True`, and a
+`reverse` that disagrees is refused). (On a slope the ball also
 cuts uphill or downhill; that depends on the surface, not on this option.)
 The report has `one_way: true` when it is set.
 
@@ -2475,6 +2493,13 @@ parallel finishing on steep walls. A flat end mill's contours are the exact
 offset of the part's outline above each level; a bull nose's are built the
 same way in thin bands over its corner height, never closer than allowed and
 at most a few hundredths of the corner radius farther out.
+
+Direction: `cutting_sense` is `"climb"` (the default) or `"conventional"`
+milling with a clockwise spindle, round bosses and inside cavities alike. It
+sets the engine's `reverse` (`True` runs every contour with the part on the
+right of the travel: climb); a program that states `reverse` keeps it, and one
+that states both must agree. Before #618 a program that stated neither was
+conventional.
 
 That outline is the part's shadow at or above the level, the same conservative
 region 3D roughing protects its layers with and

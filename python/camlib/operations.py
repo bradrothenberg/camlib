@@ -27,7 +27,10 @@ class Waterline:
     contour_error_mm: float = 0.01
     safety_margin_mm: float = 0.005
     stock_to_leave_mm: float = 0
-    reverse: bool = False
+    # The engine's contour direction: True runs each contour so the part is on
+    # the right of the travel, climb milling with a clockwise spindle. None:
+    # from cutting_sense. A program that states it keeps it.
+    reverse: bool | None = None
     simplify: bool = True
     tolerance_mm: float = 1e-5
     feed_mm_min: float = field(kw_only=True)
@@ -62,9 +65,23 @@ class Waterline:
     # Contours lying wholly outside the original stock by more than the cutter radius (a wall that is the stock's own
     # face) finish nothing and are left out (None or True); False keeps every contour.
     omit_empty_cuts: bool | None = None
+    # 'climb' (the default) or 'conventional' milling with a clockwise
+    # spindle, as Roughing, Pocket and Contour (#618). It sets reverse.
+    cutting_sense: str | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
+        sense = result.pop("cutting_sense")
+        _check_sense(sense)
+        if result["reverse"] is None:
+            result["reverse"] = sense != "conventional"
+        elif type(result["reverse"]) is not bool:
+            raise ValueError("reverse must be a bool or None")
+        elif sense is not None and result["reverse"] != (sense == "climb"):
+            raise ValueError(
+                f"reverse={result['reverse']} is {'climb' if result['reverse'] else 'conventional'} milling,"
+                f" not cutting_sense {sense!r}: state one"
+            )
         _entry_dict(result)
         result.update(
             kind="waterline",
@@ -133,9 +150,15 @@ class Parallel:
     # RampEntry(angle_deg, ...), a ramp down the row line. None: no stock
     # stands above the entries, and one that does is refused.
     entry: object | None = None
+    # 'climb' or 'conventional' milling with a clockwise spindle: needs
+    # one_way=True and axis 'x' or 'y', and sets reverse (#618).
+    cutting_sense: str | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
+        result["reverse"] = _rows_reverse(
+            result.pop("cutting_sense"), self.axis, self.one_way, self.reverse, "one_way=True"
+        )
         _entry_dict(result)
         result.update(
             kind="parallel",
@@ -1091,6 +1114,54 @@ class Chamfer:
         return result
 
 
+def _check_sense(cutting_sense):
+    if cutting_sense is not None and cutting_sense not in ("climb", "conventional"):
+        raise ValueError("cutting_sense must be 'climb' or 'conventional'")
+
+
+def _rows_reverse(cutting_sense, axis, one_way, reverse, needs):
+    """Row direction for a climb or conventional cut. Rows step toward the
+    high end of the other axis, so with one-way rows the uncut stock lies on
+    their +Y side along X (on the left from the low end: conventional with a
+    clockwise spindle) and on their +X side along Y (on the right: climb);
+    reverse swaps each (docs/operations.md, Parallel finishing)."""
+    _check_sense(cutting_sense)
+    if cutting_sense is None:
+        return reverse
+    if not one_way:
+        raise ValueError(f"cutting_sense needs {needs}: zigzag rows alternate, cutting both climb and conventional")
+    if axis not in ("x", "y"):
+        raise ValueError(
+            f"cutting_sense needs axis 'x' or 'y' (not {axis!r}): the rows' side of the stock depends on it"
+        )
+    if type(reverse) is not bool:
+        raise ValueError("reverse must be a bool")
+    wanted = (cutting_sense == "climb") == (axis == "x")
+    if reverse and not wanted:
+        raise ValueError(
+            f"reverse=True along {axis} is {'climb' if axis == 'x' else 'conventional'} milling, not cutting_sense {cutting_sense!r}: state one"
+        )
+    return wanted
+
+
+def _pocket_clockwise(boundary_clockwise, cutting_sense):
+    """Pocket wall direction. The engine runs outer loops counter-clockwise and
+    islands clockwise, climb milling with a clockwise spindle;
+    boundary_clockwise=True reverses them (conventional)."""
+    _check_sense(cutting_sense)
+    if boundary_clockwise is not None and type(boundary_clockwise) is not bool:
+        raise ValueError("boundary_clockwise must be a bool or None")
+    if cutting_sense is None:
+        return boundary_clockwise
+    wanted = cutting_sense == "conventional"
+    if boundary_clockwise is not None and boundary_clockwise != wanted:
+        raise ValueError(
+            f"boundary_clockwise={boundary_clockwise} is {'conventional' if boundary_clockwise else 'climb'} milling,"
+            f" not cutting_sense {cutting_sense!r}: state one"
+        )
+    return True if wanted else boundary_clockwise
+
+
 def _profile_reverse(reverse, cutting_sense):
     """Engine profile direction. Outer boundaries run counter-clockwise and
     holes clockwise, which is conventional milling with a clockwise spindle:
@@ -1542,9 +1613,14 @@ class Facing:
     feed_z_mm: float | None = None
 
     auto_rapid_mm_min: float | None = field(default=None, kw_only=True)
+    # 'climb' or 'conventional' milling with a clockwise spindle: needs
+    # mode='one_way' and axis 'x' or 'y', and sets reverse (#618).
+    cutting_sense: str | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
+        sense = result.pop("cutting_sense")
+        result["reverse"] = _rows_reverse(sense, self.axis, self.mode == "one_way", self.reverse, "mode='one_way'")
         result.update(kind="facing", tool=getattr(self.tool, "id", self.tool))
         for key in ('retract_z_mm', 'feed_z_mm', 'auto_rapid_mm_min'):
             if result[key] is None:
@@ -1723,7 +1799,11 @@ class Roughing:
     tool_number: int = field(kw_only=True)
     length_register: int = field(kw_only=True)
     coolant: str = field(kw_only=True)
-    clockwise: bool = True
+    # The engine's direction of the passes along the part's walls, as loops:
+    # True runs outer loops clockwise and the part's outline counter-clockwise,
+    # which is conventional milling with a clockwise spindle. None: from
+    # cutting_sense. A program that states it keeps it.
+    clockwise: bool | None = None
     # RampEntry: with AdaptiveClearing (engagement_front) only.
     entry: StockEdgeEntry | HelicalEntry | RampEntry = StockEdgeEntry()
     clearing_tolerance_mm: float | None = None
@@ -1769,6 +1849,10 @@ class Roughing:
     # the one at feed_mm_min and the clearing's radial engagement; capped at
     # link_feed_mm_min.
     link_chip_thinning: bool = False
+    # 'climb' (the default) or 'conventional' milling with a clockwise
+    # spindle, along the part's walls, as Pocket and Contour. With
+    # AdaptiveClearing it is the clearing's cutting_sense (state it once).
+    cutting_sense: str | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_solid(cls, id, tool, solid, *, source=None, **parameters):
@@ -1779,6 +1863,25 @@ class Roughing:
     def to_dict(self):
         result = {key: getattr(self, key) for key in self.__dataclass_fields__}
         result.update(kind="roughing", tool=getattr(self.tool, "id", self.tool))
+        sense = result.pop("cutting_sense")
+        _check_sense(sense)
+        clearing = self.clearing
+        if isinstance(clearing, AdaptiveClearing):
+            if sense is not None and clearing.cutting_sense not in (None, sense):
+                raise ValueError(
+                    f"cutting_sense {sense!r} and the AdaptiveClearing's {clearing.cutting_sense!r} disagree: state it once"
+                )
+            if sense is not None and clearing.cutting_sense is None:
+                result["clearing"] = replace(clearing, cutting_sense=sense)
+        if result["clockwise"] is None:
+            result["clockwise"] = sense == "conventional"
+        elif type(result["clockwise"]) is not bool:
+            raise ValueError("clockwise must be a bool or None")
+        elif sense is not None and result["clockwise"] != (sense == "conventional"):
+            raise ValueError(
+                f"clockwise={result['clockwise']} is {'conventional' if result['clockwise'] else 'climb'} milling,"
+                f" not cutting_sense {sense!r}: state one"
+            )
         if self.contour_tolerance_mm is None:
             result.pop('contour_tolerance_mm')
         if self.rest_tolerance_mm is None:
@@ -1860,6 +1963,10 @@ class Pocket:
     # cleared stock only). None: link at depth when that is faster than
     # retracting to feed_z_mm and plunging again; 0: always retract.
     max_stay_down_mm: float | None = None
+    # 'climb' (the default) or 'conventional' milling with a clockwise
+    # spindle, along the walls. It sets boundary_clockwise (True is
+    # conventional); state one of them.
+    cutting_sense: str | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         # Avoid deep-copying arbitrary CAD source objects through asdict.
@@ -1869,9 +1976,10 @@ class Pocket:
             tool=getattr(self.tool, "id", self.tool),
             region=self.region.to_dict() if hasattr(self.region, "to_dict") else self.region,
         )
+        result["boundary_clockwise"] = _pocket_clockwise(self.boundary_clockwise, result.pop("cutting_sense"))
         if self.rest_tolerance_mm is None:
             result.pop('rest_tolerance_mm')
-        if self.boundary_clockwise is None:
+        if result["boundary_clockwise"] is None:
             result.pop('boundary_clockwise')
         if self.entry is None:
             result.pop('entry')
@@ -1947,7 +2055,7 @@ class AdaptivePocket(Pocket):
     max_engagement_deg: float = 90
 
     path_strategy: str = "engagement_front"
-    cutting_sense: str | None = None
+    cutting_sense: str | None = field(default=None, kw_only=True)
     # See the class docstring; as on Roughing.
     rapid_descent_clearance_mm: float | None = None
     ramp_clearance_mm: float | None = None
@@ -1956,7 +2064,7 @@ class AdaptivePocket(Pocket):
     max_corner_engagement_deg: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
-        pocket = {field: getattr(self, field) for field in Pocket.__dataclass_fields__}
+        pocket = {field: getattr(self, field) for field in Pocket.__dataclass_fields__ if field != "cutting_sense"}
         pocket.update(
             tool=getattr(self.tool, "id", self.tool),
             region=self.region.to_dict() if hasattr(self.region, "to_dict") else self.region,
