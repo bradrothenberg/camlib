@@ -15,6 +15,143 @@ use std::sync::{
 };
 mod indexable;
 
+/// Plan-view distance from a point to the closed rectangle `lo`..`hi` (zero inside).
+fn point_rect_distance(p: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> f64 {
+    let dx = (lo[0] - p[0]).max(p[0] - hi[0]).max(0.);
+    let dy = (lo[1] - p[1]).max(p[1] - hi[1]).max(0.);
+    dx.hypot(dy)
+}
+fn rect_corners(lo: [f64; 2], hi: [f64; 2]) -> [[f64; 2]; 4] {
+    [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
+}
+fn point_segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let t = if len2 > 0. {
+        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0., 1.)
+    } else {
+        0.
+    };
+    (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+}
+/// Whether segment `a`..`b` meets the closed rectangle (Liang-Barsky clipping).
+fn segment_meets_rect(a: [f64; 2], b: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> bool {
+    let (mut t0, mut t1) = (0f64, 1f64);
+    for k in 0..2 {
+        let d = b[k] - a[k];
+        for (p, q) in [(-d, a[k] - lo[k]), (d, hi[k] - a[k])] {
+            if p == 0. {
+                if q < 0. {
+                    return false;
+                }
+            } else {
+                let t = q / p;
+                if p < 0. {
+                    t0 = t0.max(t);
+                } else {
+                    t1 = t1.min(t);
+                }
+            }
+        }
+    }
+    t0 <= t1
+}
+/// Exact plan-view distance from a segment to a rectangle: zero when they
+/// meet, else attained at a segment end or a rectangle corner (both convex).
+fn segment_rect_distance(a: [f64; 2], b: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> f64 {
+    if segment_meets_rect(a, b, lo, hi) {
+        return 0.;
+    }
+    rect_corners(lo, hi)
+        .into_iter()
+        .map(|c| point_segment_distance(c, a, b))
+        .chain([
+            point_rect_distance(a, lo, hi),
+            point_rect_distance(b, lo, hi),
+        ])
+        .fold(f64::INFINITY, f64::min)
+}
+/// Whether the direction `angle` lies on the arc starting at `start_angle` and
+/// turning `sweep` (positive counter-clockwise).
+fn angle_on_arc(angle: f64, start_angle: f64, sweep: f64) -> bool {
+    use std::f64::consts::TAU;
+    if sweep.abs() >= TAU {
+        return true;
+    }
+    let turned = if sweep >= 0. {
+        angle - start_angle
+    } else {
+        start_angle - angle
+    };
+    turned.rem_euclid(TAU) <= sweep.abs()
+}
+/// Exact plan-view distance from a circular arc to a rectangle. Zero when the
+/// arc meets it (an end inside, or the circle crossing an edge on the arc);
+/// otherwise the closest pair has an arc end, a rectangle corner on a radius
+/// of the arc, or an arc point whose radius is parallel to an axis (the only
+/// arc points whose tangent is parallel to an edge).
+fn arc_rect_distance(
+    start: [f64; 2],
+    center: [f64; 2],
+    sweep: f64,
+    lo: [f64; 2],
+    hi: [f64; 2],
+) -> f64 {
+    let radius = (start[0] - center[0]).hypot(start[1] - center[1]);
+    let start_angle = (start[1] - center[1]).atan2(start[0] - center[0]);
+    let at = |angle: f64| {
+        [
+            center[0] + radius * angle.cos(),
+            center[1] + radius * angle.sin(),
+        ]
+    };
+    let end = at(start_angle + sweep);
+    if point_rect_distance(start, lo, hi) == 0. || point_rect_distance(end, lo, hi) == 0. {
+        return 0.;
+    }
+    // The circle crossing an edge line inside the edge, on the arc.
+    for k in 0..2 {
+        let o = 1 - k;
+        for line in [lo[k], hi[k]] {
+            let h = line - center[k];
+            let s = radius * radius - h * h;
+            if s < 0. {
+                continue;
+            }
+            for other in [center[o] - s.sqrt(), center[o] + s.sqrt()] {
+                if other < lo[o] || other > hi[o] {
+                    continue;
+                }
+                let mut p = [0.; 2];
+                p[k] = line;
+                p[o] = other;
+                if angle_on_arc(
+                    (p[1] - center[1]).atan2(p[0] - center[0]),
+                    start_angle,
+                    sweep,
+                ) {
+                    return 0.;
+                }
+            }
+        }
+    }
+    let mut best = point_rect_distance(start, lo, hi).min(point_rect_distance(end, lo, hi));
+    for c in rect_corners(lo, hi) {
+        let angle = (c[1] - center[1]).atan2(c[0] - center[0]);
+        if angle_on_arc(angle, start_angle, sweep) {
+            let from_center = (c[0] - center[0]).hypot(c[1] - center[1]);
+            best = best.min((from_center - radius).abs());
+        }
+    }
+    for quarter in 0..4 {
+        let angle = f64::from(quarter) * std::f64::consts::FRAC_PI_2;
+        if angle_on_arc(angle, start_angle, sweep) {
+            best = best.min(point_rect_distance(at(angle), lo, hi));
+        }
+    }
+    best
+}
+
 static NEXT_STOCK_IDENTITY: AtomicU64 = AtomicU64::new(1);
 fn new_identity() -> u64 {
     NEXT_STOCK_IDENTITY.fetch_add(1, Ordering::Relaxed)
@@ -1327,9 +1464,40 @@ impl Stock {
         let guard = crate::verification::path_error(motion, tolerance_mm)
             + 512. * f64::EPSILON * (1. + radius);
         let pad = radius + guard;
-        Ok((0..2).any(|k| {
+        if (0..2).any(|k| {
             bounds.max[k] + pad < self.spec.min_mm[k] || bounds.min[k] - pad > self.spec.max_mm[k]
-        }) || bounds.min[2] - guard > self.spec.max_mm[2])
+        }) || bounds.min[2] - guard > self.spec.max_mm[2]
+        {
+            return Ok(true);
+        }
+        // The curve's box overlaps the padded stock box, yet the curve itself
+        // may stay clear of it: an offset ring rounding a stock corner, or a
+        // diagonal line past one. The exact plan-view distance from the curve
+        // to the stock rectangle decides those (a flat disk of `radius` swept
+        // along it misses the stock exactly when that distance exceeds the
+        // radius; the guard holds the path error).
+        let lo = [self.spec.min_mm[0], self.spec.min_mm[1]];
+        let hi = [self.spec.max_mm[0], self.spec.max_mm[1]];
+        let distance = match motion.curve {
+            Curve::Line { start, end } => {
+                segment_rect_distance([start[0], start[1]], [end[0], end[1]], lo, hi)
+            }
+            Curve::Arc {
+                start,
+                center,
+                plane: Plane::Xy,
+                sweep_rad,
+                ..
+            } => arc_rect_distance(
+                [start[0], start[1]],
+                [center[0], center[1]],
+                sweep_rad,
+                lo,
+                hi,
+            ),
+            _ => return Ok(false),
+        };
+        Ok(distance > pad)
     }
     /// Whole closed rectangle upper-height certificate for front coverage.
     /// Include both neighboring cells at grid boundaries via a numeric pad.

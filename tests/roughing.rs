@@ -2907,9 +2907,15 @@ fn actual_cadquery_empty_cutting_changes_only_bounds_not_reachable_material() {
     // Golden counts from before entry helices were split one turn per motion.
     let ca = continued_entry_turns(a.iter().map(|m| &m.curve));
     let cb = continued_entry_turns(b.iter().map(|m| &m.curve));
-    // Golden counts from before entry helices were split one turn per motion. Every pass kept: 90 (282 while the
-    // region reached four cutter diameters past the stock, #609); empty passes left out: 54, as before.
-    assert_eq!((a.len() - ca, b.len() - cb), (90, 54));
+    // Golden counts from before entry helices were split one turn per motion. Every pass kept: 54 (282 while the
+    // region reached four cutter diameters past the stock, #609; 90 while a band ran round the whole stock, whose
+    // sides here are all the part's walls, #612); empty passes left out: 54, as before. The region now holds only
+    // the opening, so both runs are the same passes.
+    assert_eq!((a.len() - ca, b.len() - cb), (54, 54));
+    assert_eq!(
+        a.iter().map(|m| &m.curve).collect::<Vec<_>>(),
+        b.iter().map(|m| &m.curve).collect::<Vec<_>>()
+    );
     let mut changed = 0;
     for (i, cell) in new.cells().iter().enumerate() {
         let p = new.cell_center(i).unwrap();
@@ -2945,7 +2951,8 @@ fn actual_cadquery_empty_cutting_changes_only_bounds_not_reachable_material() {
     eprintln!(
         "Actual cadquery: {changed} conservative cell intervals differ; every cell contains exact sweep height and no exact centre coverage lost; whole retained prism certified"
     );
-    assert!(changed > 0);
+    // The same passes leave the same stock (#612).
+    assert_eq!(changed, 0);
 }
 
 // Independent setup: a retained top at Z2 is safely below the facing floor Z3.
@@ -5291,5 +5298,88 @@ fn roughing_passes_stay_within_a_cutter_diameter_of_the_stock() {
             furthest <= reach,
             "{clearing}: a fed move's centre is {furthest} mm outside the stock (at most {reach})"
         );
+    }
+}
+
+/// A block filling the stock but for a slot through it along X, open at both ends.
+fn through_slot(clearing: camlib::roughing::RoughingClearing, omit_empty_cuts: bool) -> StreamManifest {
+    let mut m: StreamManifest = serde_json::from_str(include_str!(
+        "../fixtures/operations/roughing-layer-depth.json"
+    ))
+    .unwrap();
+    let Operation::Roughing(op) = &mut m.operations[0] else {
+        panic!("fixture")
+    };
+    let mut triangles = rect(0., 0., 80., 30., 0.);
+    triangles.extend(rect(0., 50., 80., 80., 0.));
+    triangles.extend(rect(0., 30., 80., 50., -20.));
+    for y in [30., 50.] {
+        triangles.push([[0., y, -20.], [80., y, -20.], [80., y, 0.]]);
+        triangles.push([[0., y, -20.], [80., y, 0.], [0., y, 0.]]);
+    }
+    op.target = mesh(triangles, 0.001);
+    op.floor_z_mm = -20.;
+    op.clearing = clearing;
+    op.omit_empty_cuts = Some(omit_empty_cuts);
+    m.validate().unwrap();
+    m
+}
+
+#[test]
+fn a_slot_open_at_both_ends_is_entered_at_its_ends_not_reached_round_the_block() {
+    // The part's walls are the stock's own faces everywhere but the slot's two
+    // ends: nothing beside them is cut, so no fed move runs there (#612). The
+    // region used to be the whole stock outline grown by the entry margin, a
+    // ring round the block that the passes, or the links between them, followed.
+    let cancel = AtomicBool::new(false);
+    for clearing in [
+        camlib::roughing::RoughingClearing::Offset {
+            stepover_mm: 6.,
+            coverage_margin_mm: 0.01,
+        },
+        camlib::roughing::RoughingClearing::Raster {
+            stepover_mm: 6.,
+            routing: None,
+        },
+    ] {
+        for omit in [false, true] {
+            let m = through_slot(clearing.clone(), omit);
+            let r = m.tools[0].cutter.diameter_mm / 2.;
+            // The entry margin: r + 2h past the material (h = r / 2, the
+            // automatic stock-edge helix), the allowance 0.3 and guards.
+            let reach = r + 2. * (r / 2.) + 0.3 + 0.05;
+            let prepared = m.tools[0].prepare().unwrap();
+            let mut stock = Stock::new(m.stock.height().unwrap().clone()).unwrap();
+            let mut plan = OperationPlan::prepare_with_stock(
+                m.operations[0].clone(),
+                &m.tools[0],
+                &stock,
+                m.initial_position_mm,
+                1,
+                &cancel,
+            )
+            .unwrap();
+            let mut fed = 0;
+            while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+                if motion.kind != MoveKind::Rapid && motion.kind != MoveKind::Retract {
+                    fed += 1;
+                    let [lo, hi] = bounds(&motion.curve, 0., 1.);
+                    assert!(
+                        lo[1] >= 30. - reach && hi[1] <= 50. + reach,
+                        "{clearing:?} omit {omit}: a fed {:?} runs beside the block's solid walls: {lo:?}..{hi:?}",
+                        motion.kind
+                    );
+                    assert!(
+                        lo[0] >= -reach && hi[0] <= 80. + reach,
+                        "{clearing:?} omit {omit}: a fed move runs {lo:?}..{hi:?}, past the slot's ends"
+                    );
+                }
+                let delta = stock
+                    .preview_sweep(&prepared, &motion, 1., m.sweep, &cancel)
+                    .unwrap();
+                stock.apply_delta(&delta).unwrap();
+            }
+            assert!(fed > 0, "{clearing:?} omit {omit}");
+        }
     }
 }

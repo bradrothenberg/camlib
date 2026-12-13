@@ -880,6 +880,82 @@ fn full_sweep_envelope_cannot_infer_air_from_arc_or_helix_endpoints() {
 }
 
 #[test]
+fn full_sweep_envelope_uses_the_exact_distance_past_a_stock_corner() {
+    // An offset ring rounding the stock corner (20, 0) 0.06 mm wider than the
+    // cutter: its box overlaps the stock, the sweep itself does not.
+    let stock = Stock::new(spec(0.5)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let corner = |sweep_rad: f64, end: Vec3| {
+        motion(Curve::Arc {
+            start: [20., -2.06, 5.],
+            end,
+            center: [20., 0., 5.],
+            plane: Plane::Xy,
+            sweep_rad,
+        })
+    };
+    let round = corner(FRAC_PI_2, [22.06, 0., 5.]);
+    for (radius, clear) in [(2., true), (2.05, true), (2.07, false), (2.5, false)] {
+        assert_eq!(
+            stock
+                .sweep_misses_stock_envelope(&round, radius, 1e-5, &cancel)
+                .unwrap(),
+            clear,
+            "{radius}"
+        );
+    }
+    // The other way round the same circle passes through the stock.
+    let through = corner(-1.5 * PI, [22.06, 0., 5.]);
+    assert!(
+        !stock
+            .sweep_misses_stock_envelope(&through, 0.1, 1e-5, &cancel)
+            .unwrap()
+    );
+    // An arc whose ends are both outside but whose middle crosses the stock.
+    let across = |sweep_rad: f64| {
+        motion(Curve::Arc {
+            start: [2., -5., 5.],
+            end: [18., -5., 5.],
+            center: [10., -5., 5.],
+            plane: Plane::Xy,
+            sweep_rad,
+        })
+    };
+    assert!(
+        !stock
+            .sweep_misses_stock_envelope(&across(-PI), 0.1, 1e-5, &cancel)
+            .unwrap()
+    );
+    // The same ends bulging away from the stock stay 5 mm clear of it.
+    for (radius, clear) in [(4.9, true), (5.1, false)] {
+        assert_eq!(
+            stock
+                .sweep_misses_stock_envelope(&across(PI), radius, 1e-5, &cancel)
+                .unwrap(),
+            clear,
+            "{radius}"
+        );
+    }
+    // A diagonal line passing the corner at sqrt(2) mm.
+    let past = line([18., -4., 5.], [24., 2., 5.]);
+    for (radius, clear) in [(1.4, true), (1.42, false)] {
+        assert_eq!(
+            stock
+                .sweep_misses_stock_envelope(&past, radius, 1e-5, &cancel)
+                .unwrap(),
+            clear,
+            "{radius}"
+        );
+    }
+    // A diagonal line through the stock with both ends outside it.
+    assert!(
+        !stock
+            .sweep_misses_stock_envelope(&line([-4., 10., 5.], [10., -4., 5.]), 0.1, 1e-5, &cancel)
+            .unwrap()
+    );
+}
+
+#[test]
 fn rapids_do_not_remove_stock_and_translation_preserves_bounds() {
     let stock = Stock::new(spec(0.4)).unwrap();
     let tool = tool(CutterShape::Flat);

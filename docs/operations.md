@@ -878,12 +878,25 @@ offset and engagement_front clearing. `RestRoughing` machines only what earlier 
 cleared. Further options:
 
 - Raster and offset clearing leave out passes whose whole sweep is proven to cut
-  only air (reported); `omit_empty_cuts=False` keeps every pass. Each layer's
-  clearing region is the stock's outline grown by just what a stock-edge entry
-  needs, 2 × (cutter radius + helix radius) plus the radial allowance (the helix
-  radius is the entry's `radius_mm`, or half the cutter radius when left
-  automatic; a ramp entry adds none): the outermost pass goes round the stock
-  fully outside it and no pass runs further out (#609). `engagement_front` plans
+  only air (reported); `omit_empty_cuts=False` keeps every pass. A pass is
+  proven empty when the cutter's plan-view distance from the original stock
+  rectangle exceeds its radius (exact for lines and arcs, so a ring rounding a
+  stock corner is left out, #612), or when the committed stock under its whole
+  sweep is clear. Each layer's clearing region is the stock outside the part's
+  shadow, plus a band beside the stock just as deep as a stock-edge entry needs,
+  2 × (cutter radius + helix radius) plus the radial allowance (the helix radius
+  is the entry's `radius_mm`, or half the cutter radius when left automatic; a
+  ramp entry adds none) (#609). The band runs beside a side of the stock only
+  along the stretches where the layer's material reaches that side (material
+  a wall of the part keeps from the side cannot be reached from beside it),
+  grown by the same depth along it. Where the part's wall is the stock's
+  own face nothing is beside it to cut, so no pass or link runs round it: a slot
+  open at both ends of the stock is entered at its ends, not reached round the
+  outside of the block (#612). Material thinner than the
+  radial allowance (or the tolerance) between the part and the stock's face is
+  left for finishing like any other allowance, and a layer with no material
+  outside the part has no passes. With independently bounded pockets the region
+  stays the grown stock outline. `engagement_front` plans
   its passes from the committed stock and takes no such option
   (`omit_empty_cuts=True` is refused).
 - `require_part_at_first_depth=True` refuses a first layer above the top of the

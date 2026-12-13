@@ -661,6 +661,106 @@ pub enum RoughingClearing {
         max_radial_engagement_mm: f64,
     },
 }
+/// The filled area of a region (outer rings less holes).
+fn region_area(region: &PlanarRegion) -> f64 {
+    let ring = |v: &[[f64; 3]]| {
+        (0..v.len())
+            .map(|i| {
+                let (a, b) = (v[i], v[(i + 1) % v.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
+            .abs()
+            / 2.
+    };
+    region
+        .components
+        .iter()
+        .map(|c| ring(&c.outer.vertices) - c.holes.iter().map(|h| ring(&h.vertices)).sum::<f64>())
+        .sum()
+}
+/// An axis-aligned rectangle region in `template`'s units and naming.
+fn rect_region(template: &PlanarRegion, lo: [f64; 2], hi: [f64; 2]) -> PlanarRegion {
+    PlanarRegion {
+        components: vec![Component {
+            outer: Boundary {
+                vertices: vec![
+                    [lo[0], lo[1], 0.],
+                    [hi[0], lo[1], 0.],
+                    [hi[0], hi[1], 0.],
+                    [lo[0], hi[1], 0.],
+                ],
+            },
+            holes: vec![],
+        }],
+        ..template.clone()
+    }
+}
+/// The stock rectangle plus, beside each of its four sides, a band `outside`
+/// deep along just the stretches where `core` (the material a layer removes,
+/// eroded by half of `touch`) reaches that side, within `touch`: material
+/// a solid wall of the part keeps from the side cannot be reached from
+/// beside it. Each stretch is grown by `reach` along the side (#612).
+/// Rectangles only: the region's edges beside the part stay the part's
+/// shadow, and no arc of a grown outline is tessellated into it.
+fn stock_bands(
+    core: &PlanarRegion,
+    stock: &PreparedRegion,
+    [lo, hi]: [[f64; 2]; 2],
+    outside: f64,
+    touch: f64,
+    reach: f64,
+    options: ConstructionOptions,
+) -> Result<PreparedRegion, String> {
+    let template = stock.definition();
+    let core = core.prepare(options)?;
+    let out = outside + reach;
+    let mut near = template.prepare(options)?;
+    for (axis, high) in [(0, false), (0, true), (1, false), (1, true)] {
+        let other = 1 - axis;
+        let mut strip = [lo, hi];
+        if high {
+            strip[0][axis] = hi[axis] - touch;
+        } else {
+            strip[1][axis] = lo[axis] + touch;
+        }
+        let touching = core
+            .boolean(
+                &rect_region(template, strip[0], strip[1]).prepare(options)?,
+                Boolean::Intersection,
+            )?
+            .region;
+        for component in &touching.components {
+            let (a, b) = component
+                .outer
+                .vertices
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v[other]), b.max(v[other]))
+                });
+            let mut band = [[0.; 2]; 2];
+            band[0][other] = a - reach;
+            band[1][other] = b + reach;
+            // Overlapping the stock rather than abutting it: no edge of the
+            // union lies along (a quantum off) the stock's own side.
+            if high {
+                band[0][axis] = hi[axis] - touch;
+                band[1][axis] = hi[axis] + out;
+            } else {
+                band[0][axis] = lo[axis] - out;
+                band[1][axis] = lo[axis] + touch;
+            }
+            near = near
+                .boolean(
+                    &rect_region(template, band[0], band[1]).prepare(options)?,
+                    Boolean::Union,
+                )?
+                .region
+                .prepare(options)?;
+        }
+    }
+    Ok(near)
+}
 /// Reads a saved clearing, without the fields the removed orbit planners
 /// wrote into adaptive clearing that chose engagement_front (#190).
 fn clearing_from_saved<'de, D: serde::Deserializer<'de>>(
@@ -1381,6 +1481,27 @@ impl RoughingPlan {
             )?;
         }
         let expanded = stock_region.prepare(options)?;
+        // The stock's own outline: what an offset or raster layer has to
+        // remove is the part of it outside the part's shadow. Only around
+        // that material is the margin above needed (#612): where the part's
+        // wall is the stock's own face there is nothing beside it to enter
+        // or cut, and a band there would join the layer's openings into one
+        // ring round the stock that the passes and links follow in air.
+        let stock_outline = PlanarRegion {
+            components: vec![Component {
+                outer: Boundary {
+                    vertices: vec![
+                        [spec.min_mm[0], spec.min_mm[1], 0.],
+                        [spec.max_mm[0], spec.min_mm[1], 0.],
+                        [spec.max_mm[0], spec.max_mm[1], 0.],
+                        [spec.min_mm[0], spec.max_mm[1], 0.],
+                    ],
+                },
+                holes: vec![],
+            }],
+            ..stock_region.clone()
+        }
+        .prepare(options)?;
         // A no-op still validates the selected tool/setup/entry/strategy. Use
         // the same scalar policies as actual layers, without inventing a layer.
         let step = match op.clearing {
@@ -1576,9 +1697,50 @@ impl RoughingPlan {
                         None => None,
                     };
                     let plan_layer = |shadow: RoughingShadow| -> Result<_, String> {
-                        let mut region = expanded
-                            .boolean(&shadow.region.prepare(options)?, Boolean::Difference)?
-                            .region;
+                        let protected = shadow.region.prepare(options)?;
+                        let mut region = expanded.boolean(&protected, Boolean::Difference)?.region;
+                        if region_reach.is_none()
+                            && !matches!(op.clearing, RoughingClearing::Adaptive { .. })
+                        {
+                            // Keep only the margin around material this layer
+                            // removes. Material thinner than twice `opening`
+                            // lies within the radial allowance of the part (or
+                            // the construction tolerance) and is left anyway.
+                            let opening = (op.radial_allowance_mm / 2.).max(op.tolerance_mm);
+                            let material = stock_outline
+                                .boolean(&protected, Boolean::Difference)?
+                                .region;
+                            let core = if material.components.is_empty() {
+                                material
+                            } else {
+                                material.prepare(options)?.offset(opening)?.region
+                            };
+                            if core.components.is_empty() {
+                                return Ok((vec![], None));
+                            }
+                            let near = stock_bands(
+                                &core,
+                                &stock_outline,
+                                [
+                                    [spec.min_mm[0], spec.min_mm[1]],
+                                    [spec.max_mm[0], spec.max_mm[1]],
+                                ],
+                                margin,
+                                2. * opening,
+                                margin + opening,
+                                options,
+                            )?;
+                            let banded = region
+                                .prepare(options)?
+                                .boolean(&near, Boolean::Intersection)?
+                                .region;
+                            // Material reaching every side keeps the whole
+                            // band: the layer keeps its region as it was.
+                            let (was, is) = (region_area(&region), region_area(&banded));
+                            if was - is > 1e-9 * was.max(1.) {
+                                region = banded;
+                            }
+                        }
                         if let Some(band) = &band {
                             region = region
                                 .prepare(options)?
