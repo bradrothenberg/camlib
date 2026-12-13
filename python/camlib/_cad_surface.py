@@ -16,6 +16,7 @@ convex hull of its control net), and trimming curves are bounded against
 their chords by the same hull property.
 """
 
+from array import array
 from collections import Counter
 from fractions import Fraction
 import math
@@ -441,31 +442,136 @@ def _check_cancel(cancel):
         raise ValueError('CAD surface export cancelled')
 
 
+class _Triangles:
+    """A face's triangles as one flat array of node ids, three per facet: `t[k]` is facet k's (a, b, c), the tuple
+    the refinement wrote, at 24 bytes a facet instead of a tuple's 64 and its list slot (#574)."""
+
+    __slots__ = ("ids",)
+
+    def __init__(self, indices):
+        self.ids = array("q")
+        for triangle in indices:
+            self.ids.extend(triangle)
+
+    def __len__(self):
+        return len(self.ids) // 3
+
+    def __getitem__(self, k):
+        i = 3 * k
+        ids = self.ids
+        return (ids[i], ids[i + 1], ids[i + 2])
+
+    def __iter__(self):
+        ids = self.ids
+        for i in range(0, len(ids), 3):
+            yield (ids[i], ids[i + 1], ids[i + 2])
+
+    def set(self, k, triangle):
+        self.ids[3 * k : 3 * k + 3] = array("q", triangle)
+
+
+class _Nodes:
+    """A face's UV nodes as two flat arrays of doubles: `n[i]` is node i's (u, v), the same floats. Node 0 is the
+    kernel's unused placeholder (its nodes count from 1) and reads as None (#574)."""
+
+    __slots__ = ("u", "v")
+
+    def __init__(self, uv):
+        self.u, self.v = array("d"), array("d")
+        for point in uv:
+            if point is None:
+                point = (math.nan, math.nan)
+            self.u.append(point[0])
+            self.v.append(point[1])
+
+    def __len__(self):
+        return len(self.u)
+
+    def __getitem__(self, i):
+        return None if i == 0 else (self.u[i], self.v[i])
+
+    def append(self, point):
+        self.u.append(point[0])
+        self.v.append(point[1])
+
+    def __setitem__(self, i, point):
+        self.u[i], self.v[i] = point
+
+
+class _Facets:
+    """The solid's facets while they are assembled, as four flat arrays (three vertices and the face): `f[k]` is
+    facet k's (a, b, c, face), or None once removed (#574)."""
+
+    __slots__ = ("a", "b", "c", "face")
+
+    def __init__(self):
+        self.a, self.b, self.c, self.face = array("q"), array("q"), array("q"), array("q")
+
+    def __len__(self):
+        return len(self.a)
+
+    def __getitem__(self, k):
+        a = self.a[k]
+        return None if a < 0 else (a, self.b[k], self.c[k], self.face[k])
+
+    def __setitem__(self, k, value):
+        if value is not None:
+            raise ValueError("a facet is only ever removed")
+        self.a[k] = -1
+
+    def __iter__(self):
+        for k in range(len(self.a)):
+            yield self[k]
+
+    def append(self, facet):
+        a, b, c, face = facet
+        self.a.append(a)
+        self.b.append(b)
+        self.c.append(c)
+        self.face.append(face)
+
+
 class _FaceMesh:
     """One face's UV triangulation while it is refined.
 
     Triangles are counter-clockwise in UV and index the face's own nodes;
-    `gid` maps a node to its vertex of the whole solid. Every directed edge
-    belongs to at most one triangle (`owner`), so the triangle across an
-    edge (a, b) is the owner of (b, a). `owner` is keyed by one int per
-    directed edge, `a << 32 | b` (a face has far fewer nodes than 2**32), not
-    by an (a, b) pair: three keys per facet are its largest structure (#574).
-    `trim` holds the directed edges on a CAD edge: (edge id, parameter at a,
+    `gid` maps a node to its vertex of the whole solid. Triangle k's edge
+    slot i runs from its i-th node to the next, and `across[3k + i]` is the
+    triangle on the other side of it (-1 on the face's boundary): every
+    directed edge belongs to at most one triangle, so the triangle across an
+    edge (a, b) is the one that owns (b, a). The boundary's directed edges,
+    exactly the trims' (`_face_data` checks it), are also kept by edge
+    (`edge_owner`, keyed `a << 32 | b`; a face has far fewer nodes than
+    2**32), since a trim is split by its edge. Triangles, nodes and neighbours
+    are flat arrays, not tuples and a map keyed by every edge (#574). `trim`
+    holds the directed edges on a CAD edge: (edge id, parameter at a,
     parameter at b, pcurve, UV shift).
     """
 
-    def __init__(self, adaptor, bounds, uv, indices, remaining, reserve, spline=None):
+    def __init__(self, adaptor, bounds, uv, indices, remaining, reserve, spline=None, index=0):
         self.adaptor = adaptor
         self.bounds = bounds
         self.spline = spline
+        self.index = index
         self.local = _local_bounds(adaptor)
-        self.uv = list(uv)
+        self.uv = uv if isinstance(uv, _Nodes) else _Nodes(uv)
         self.gid = [None] * len(uv)
-        self.triangles = list(indices)
-        self.depth = [0] * len(indices)
-        self.owner = {}
+        self.triangles = indices if isinstance(indices, _Triangles) else _Triangles(indices)
+        self.depth = array("B", bytes(len(indices)))
+        owner = {}
         for k, (a, b, c) in enumerate(indices):
-            self.owner[a << 32 | b] = self.owner[b << 32 | c] = self.owner[c << 32 | a] = k
+            owner[a << 32 | b] = owner[b << 32 | c] = owner[c << 32 | a] = k
+        self.across = array("q", bytes(8 * 3 * len(indices)))
+        self.edge_owner = {}
+        for k, triangle in enumerate(indices):
+            for i in range(3):
+                a, b = triangle[i], triangle[(i + 1) % 3]
+                other = owner.get(b << 32 | a)
+                if other is None:
+                    self.across[3 * k + i] = -1
+                    self.edge_owner[a << 32 | b] = k
+                else:
+                    self.across[3 * k + i] = other
         self.trim = {}
         self.remaining = remaining
         self.reserve = reserve
@@ -494,8 +600,24 @@ class _FaceMesh:
         return bounds[2] * du * du + 2 * bounds[3] * du * dv + bounds[4] * dv * dv
 
     def has_edge(self, a, b):
-        """Whether the directed edge (a, b) belongs to a triangle."""
-        return a << 32 | b in self.owner
+        """Whether the boundary's directed edge (a, b) belongs to a triangle."""
+        return a << 32 | b in self.edge_owner
+
+    def slot(self, k, a, b):
+        """The edge slot of triangle k that runs from a to b."""
+        triangle = self.triangles[k]
+        for i in range(3):
+            if triangle[i] == a and triangle[(i + 1) % 3] == b:
+                return i
+        raise ValueError('CAD UV mesh has inconsistent edge incidence')
+
+    def across_edge(self, k, a, b):
+        """The triangle across triangle k's edge from a to b (-1: the boundary)."""
+        return self.across[3 * k + self.slot(k, a, b)]
+
+    def link(self, k, a, b, other):
+        """Triangle k's edge from a to b now has `other` across it."""
+        self.across[3 * k + self.slot(k, a, b)] = other
 
     def limits_of(self, k):
         """`limits` of facet k. A spline face's (bounds over the control
@@ -514,7 +636,8 @@ class _FaceMesh:
         return _interpolation_error([self.uv[i] for i in self.triangles[k]], self.limits_of(k))
 
     def third(self, a, b):
-        triangle = self.triangles[self.owner[a << 32 | b]]
+        """The node opposite the boundary edge (a, b)."""
+        triangle = self.triangles[self.edge_owner[a << 32 | b]]
         return triangle[(triangle.index(a) + 2) % 3]
 
     def area(self, a, b, c):
@@ -543,27 +666,46 @@ class _FaceMesh:
         self.gid.append(gid)
         return len(self.uv) - 1
 
-    def split(self, a, b, m, asked):
-        """Bisect the triangle that owns the directed edge (a, b) at node m.
+    def split(self, a, b, m, asked, k=None):
+        """Bisect the triangle k that owns the directed edge (a, b) at node m:
+        k becomes (a, m, c) and a new triangle (m, b, c). `k` None: (a, b) is
+        on the boundary and its owner is looked up by the edge.
 
+        The new halves' edges along (a, b) keep what was across it; a caller
+        splitting the triangle across too links the four halves (`link`).
         `depth` counts the bisections a facet's own error asked for (`asked`);
         one made for a neighbour never increases a facet's UV extents."""
-        k = self.owner.pop(a << 32 | b)
-        c = self.triangles[k][(self.triangles[k].index(a) + 2) % 3]
+        if k is None:
+            k = self.edge_owner.pop(a << 32 | b)
+        else:
+            self.edge_owner.pop(a << 32 | b, None)
+        triangle = self.triangles[k]
+        i = self.slot(k, a, b)
+        c = triangle[(i + 2) % 3]
+        beyond = self.across[3 * k + i]
+        right = self.across[3 * k + (i + 1) % 3]  # across (b, c)
+        left = self.across[3 * k + (i + 2) % 3]  # across (c, a)
         other = len(self.triangles)
-        self.triangles[k] = (a, m, c)
-        self.triangles.append((m, b, c))
+        self.triangles.set(k, (a, m, c))
+        self.triangles.ids.extend((m, b, c))
+        self.across[3 * k : 3 * k + 3] = array("q", (beyond, other, left))
+        self.across.extend((beyond, right, k))
+        if right >= 0:
+            self.link(right, c, b, other)
+        else:
+            self.edge_owner[b << 32 | c] = other
+        if beyond < 0:
+            self.edge_owner[a << 32 | m] = k
+            self.edge_owner[m << 32 | b] = other
         self.kept.pop(k, None)
         self.depth[k] += asked
         self.depth.append(self.depth[k])
-        self.owner[a << 32 | m] = self.owner[m << 32 | c] = k
-        self.owner[m << 32 | b] = self.owner[b << 32 | c] = self.owner[c << 32 | m] = other
         return k, other
 
     def release(self):
         """Drop the face's UV mesh once its facets are in the solid's result;
         what the report reads (weld, clamped, reserve) is kept."""
-        self.uv = self.gid = self.triangles = self.depth = self.owner = self.trim = self.kept = None
+        self.uv = self.gid = self.triangles = self.depth = self.across = self.edge_owner = self.trim = self.kept = None
         self.adaptor = self.bounds = self.spline = self.local = None
 
 
@@ -731,10 +873,14 @@ def _face_data(face, cancel, spline=None):
     mesh = BRep_Tool.Triangulation_s(face.wrapped, location)
     if mesh is None or not mesh.HasUVNodes():
         raise _MesherMismatch('CAD mesher omitted face UV nodes')
-    uv = [None] + [tuple(mesh.UVNode(i).Coord()) for i in range(1, mesh.NbNodes() + 1)]
-    if any(not all(math.isfinite(v) for v in p) for p in uv[1:]):
+    # Read straight into flat arrays (`_Nodes`, `_Triangles`), edges counted by
+    # int keys: the seed is read for every face before any is refined (#574).
+    uv = _Nodes([None])
+    for i in range(1, mesh.NbNodes() + 1):
+        uv.append(tuple(mesh.UVNode(i).Coord()))
+    if any(not (math.isfinite(uv.u[i]) and math.isfinite(uv.v[i])) for i in range(1, len(uv))):
         raise _MesherMismatch('nonfinite CAD UV mesh')
-    indices = []
+    indices = _Triangles(())
     edges = Counter()
     directions = Counter()
     for i in range(1, mesh.NbTriangles() + 1):
@@ -745,15 +891,16 @@ def _face_data(face, cancel, spline=None):
         area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
         if area <= 0 or not math.isfinite(area):
             raise _MesherMismatch('CAD UV mesh has reversed/degenerate triangles')
-        indices.append(triangle)
+        indices.ids.extend(triangle)
         for p, q in zip(triangle, (*triangle[1:], triangle[0])):
-            edges[tuple(sorted((p, q)))] += 1
-            directions[(p, q)] += 1
+            edges[min(p, q) << 32 | max(p, q)] += 1
+            directions[p << 32 | q] += 1
     if any(n not in (1, 2) for n in edges.values()) or any(
-        n == 2 and (directions[(p, q)] != 1 or directions[(q, p)] != 1) for (p, q), n in edges.items()
+        n == 2 and (directions[key] != 1 or directions[(key & 0xFFFFFFFF) << 32 | key >> 32] != 1)
+        for key, n in edges.items()
     ):
         raise _MesherMismatch('CAD UV mesh has inconsistent edge incidence')
-    boundary = {edge for edge, n in edges.items() if n == 1}
+    boundary = {(key >> 32, key & 0xFFFFFFFF) for key, n in edges.items() if n == 1}
     clamp_error = 0.0
     if spline is not None:
         # The mesher may put a node a hair outside a spline surface's domain
@@ -2048,7 +2195,9 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
         # tolerance where the solid declares more, within a quarter of what
         # is left. The distance is measured at every node on an edge.
         reserve = min(max(1e-4, topology), (budget - face_trim_error) / 4)
-        mesh = _FaceMesh(adaptor, bounds, uv, indices, budget - face_trim_error - reserve, reserve, splines[index])
+        mesh = _FaceMesh(
+            adaptor, bounds, uv, indices, budget - face_trim_error - reserve, reserve, splines[index], len(meshes)
+        )
         meshes.append(mesh)
         for edge, curve, shift, ids, params in trims:
             eid, record = edge_record(edge)
@@ -2106,7 +2255,12 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
     _refuse_unless_memory_fits(
         estimate, sum(len(m.triangles) for m in meshes), max_error_mm, fixed_error, ratios=ratios
     )
-    pending = [(mesh, k) for mesh in meshes for k in range(len(mesh.triangles))]
+    # The facets to check, as one int each (facet k of mesh i: k * faces + i),
+    # taken from the end: 8 bytes an entry instead of a (mesh, k) pair (#574).
+    faces_count = len(meshes)
+    pending = array('q')
+    for mesh in meshes:
+        pending.extend(k * faces_count + mesh.index for k in range(len(mesh.triangles)))
     count = len(pending)
     steps = 0
     while pending:
@@ -2124,7 +2278,8 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
                 # must still fit, or the export stops here, not the process.
                 block = max(_GUARD_FACETS, count // 8)
                 _refuse_unless_memory_fits(count + block, count, max_error_mm, fixed_error, more=True)
-        mesh, k = pending.pop()
+        k, i = divmod(pending.pop(), faces_count)
+        mesh = meshes[i]
         if mesh.error(k) <= mesh.remaining:
             continue
         if mesh.depth[k] >= 24:
@@ -2133,7 +2288,8 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
         limits = mesh.limits_of(k)
         a, b = max(((triangle[i], triangle[(i + 1) % 3]) for i in range(3)), key=lambda edge: mesh.cost(*edge, limits))
         if (a, b) not in mesh.trim:
-            if not mesh.has_edge(b, a):
+            beyond = mesh.across_edge(k, a, b)
+            if beyond < 0:
                 raise ValueError('CAD UV mesh has inconsistent edge incidence')
             middle = tuple((x + y) / 2 for x, y in zip(mesh.uv[a], mesh.uv[b]))
             point = tuple(mesh.adaptor.Value(*middle).Coord())
@@ -2144,7 +2300,11 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
             mesh.gid.append(len(points))
             points.append(point)
             m = len(mesh.uv) - 1
-            pending.extend((mesh, n) for n in (*mesh.split(a, b, m, True), *mesh.split(b, a, m, False)))
+            halves = (*mesh.split(a, b, m, True, k), *mesh.split(b, a, m, False, beyond))
+            # The halves along (a, m) and (m, b) face each other.
+            mesh.link(halves[0], a, m, halves[3])
+            mesh.link(halves[2], b, m, halves[1])
+            pending.extend(n * faces_count + mesh.index for n in halves)
             count += 2
             continue
         eid, ta, tb, _, _ = mesh.trim[(a, b)]
@@ -2171,16 +2331,16 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
             holder.trim[(m, b)] = (eid, tm, tb, curve, shift)
             shared.setdefault((eid, min(ta, tm), max(ta, tm)), []).append((holder, a, m))
             shared.setdefault((eid, min(tm, tb), max(tm, tb)), []).append((holder, m, b))
-            pending.extend((holder, n) for n in holder.split(a, b, m, (holder, a, b) == asking))
+            pending.extend(n * faces_count + holder.index for n in holder.split(a, b, m, (holder, a, b) == asking))
             count += 1
     # Refined: the maps only the refinement reads are released before the
     # facets of the solid are assembled (#556).
     for mesh in meshes:
-        mesh.owner = mesh.depth = mesh.trim = None
+        mesh.across = mesh.edge_owner = mesh.depth = mesh.trim = None
     # The facets of the solid, as triples of its vertices. `side` maps each
     # directed facet edge to its facet: adding a second facet with the same
     # directed edge is refused, so the result is checked, not assumed.
-    facets = []
+    facets = _Facets()
     side = {}
     # A directed edge (a, b) is the key a * stride + b: an int, not a pair,
     # for the three keys each facet adds (#556). No vertex is added from here
@@ -2245,6 +2405,9 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
                 b, c = c, b
             add(a, b, c, index)
         face_rows.append((collapsed, max_interior))
+        # Its facets are the solid's now: what is left of the face mesh is its
+        # node-to-vertex map (the free edges below) and the report (#574).
+        mesh.triangles = mesh.uv = None
     # A facet whose three vertices are in line (a pole or apex and two nodes
     # of one meridian, in UV a proper triangle) has no area: the engine takes
     # no such facet, and leaving it out would leave its middle vertex on the
@@ -2288,18 +2451,10 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
                 added = add(*facet, owner)
                 if added is not None and area2(*facet) <= 2e-10:
                     work.append(added)
-    result = []
-    counts = Counter()
-    for facet in facets:
-        if facet is not None:
-            a, b, c, index = facet
-            result.append((points[a], points[b], points[c]))
-            counts[index] += 1
-    if not result:
-        raise ValueError('CAD surface has no facets')
     # Every facet edge is matched by one facet running the other way between
     # the same two vertices, except on a CAD edge that has one face (the rim
-    # of an open shell).
+    # of an open shell). Checked before the result is built, so the edge map
+    # is released first (#574); with no facet at all there is no edge either.
     free = set()
     for holders in shared.values():
         if len(holders) == 1:
@@ -2312,6 +2467,16 @@ def export_curved_solid(shape, *, max_error_mm, max_facets, source, cancel):
                 f'CAD surface facets do not close along the edge {points[a]} - {points[b]}: '
                 'the solid cannot be meshed watertight at the requested error'
             )
+    side = free = None
+    result = []
+    counts = Counter()
+    for facet in facets:
+        if facet is not None:
+            a, b, c, index = facet
+            result.append((points[a], points[b], points[c]))
+            counts[index] += 1
+    if not result:
+        raise ValueError('CAD surface has no facets')
     face_reports = []
     max_error = 0.0
     for index, (face, mesh, row, (collapsed, max_interior)) in enumerate(zip(faces, meshes, data, face_rows)):
