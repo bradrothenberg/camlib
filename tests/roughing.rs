@@ -2204,8 +2204,9 @@ fn economical_raster_preserves_cuts_whole_part_and_stock_with_half_the_navigatio
             optimized.motions.len()
         );
         if angle == 0. && clockwise {
-            // 1463 while the region reached four cutter diameters past the stock (#609).
-            assert_eq!(nav(&legacy), 1547);
+            // 1463 while the region reached four cutter diameters past the stock (#609); 1547 while a stock-edge
+            // entry reached its first pass only along the guides (#616).
+            assert_eq!(nav(&legacy), 1388);
             // Both routing policies now reuse committed air during entry. Keep
             // the original frozen cycle target: improving the baseline too must
             // not silently replace the acceptance reference with a new one.
@@ -5382,4 +5383,117 @@ fn a_slot_open_at_both_ends_is_entered_at_its_ends_not_reached_round_the_block()
             assert!(fed > 0, "{clearing:?} omit {omit}");
         }
     }
+}
+
+/// A spherical dome on a base that fills the stock (80 x 80, top Z0): the
+/// sphere's centre is at (40, 40, -41), radius 40, so it stands to Z-1 and meets
+/// the base's top (Z-16) in a circle of radius 31.2. Offset roughing of the
+/// dome with a 10 mm cutter, 4 mm apart, as a surface mesh.
+fn dome_on_a_base() -> StreamManifest {
+    let mut m: StreamManifest = serde_json::from_str(include_str!(
+        "../fixtures/operations/roughing-layer-depth.json"
+    ))
+    .unwrap();
+    m.tools[0].cutter.diameter_mm = 10.;
+    m.tools[0].cutter.shank_diameter_mm = 10.;
+    let Operation::Roughing(op) = &mut m.operations[0] else {
+        panic!("fixture")
+    };
+    let (centre, radius, base): ([f64; 3], f64, f64) = ([40., 40., -41.], 40., -16.);
+    let rim: f64 = (radius * radius - (base - centre[2]) * (base - centre[2])).sqrt();
+    let point = |polar: f64, azimuth: f64| {
+        let rho = radius * polar.sin();
+        [
+            centre[0] + rho * azimuth.cos(),
+            centre[1] + rho * azimuth.sin(),
+            centre[2] + radius * polar.cos(),
+        ]
+    };
+    let lowest = (rim / radius).asin();
+    let (rings, segments) = (24, 96);
+    let mut triangles = rect(0., 0., 80., 80., base);
+    for i in 0..rings {
+        let (p0, p1) = (
+            lowest * i as f64 / rings as f64,
+            lowest * (i + 1) as f64 / rings as f64,
+        );
+        for j in 0..segments {
+            let (a0, a1) = (
+                TAU * j as f64 / segments as f64,
+                TAU * (j + 1) as f64 / segments as f64,
+            );
+            if i == 0 {
+                triangles.push([point(0., 0.), point(p1, a0), point(p1, a1)]);
+            } else {
+                triangles.push([point(p0, a0), point(p1, a0), point(p1, a1)]);
+                triangles.push([point(p0, a0), point(p1, a1), point(p0, a1)]);
+            }
+        }
+    }
+    op.target = mesh(triangles, 0.05);
+    op.floor_z_mm = base;
+    op.stepdown_mm = 4.;
+    op.clearing = camlib::roughing::RoughingClearing::Offset {
+        stepover_mm: 4.,
+        coverage_margin_mm: 0.01,
+    };
+    m.validate().unwrap();
+    m
+}
+
+#[test]
+fn a_stock_edge_entry_goes_straight_to_a_first_pass_beside_it_not_round_the_stock() {
+    // Each layer is entered beside the stock and its first pass starts a few
+    // millimetres from the entry. The route used to follow only the layer's
+    // guides, and the one joining the (empty, skipped) outer ring to that pass
+    // was at the far corner: one or two sides of the stock fed in air (#616).
+    let cancel = AtomicBool::new(false);
+    let m = dome_on_a_base();
+    let prepared = m.tools[0].prepare().unwrap();
+    let mut stock = Stock::new(m.stock.height().unwrap().clone()).unwrap();
+    let mut plan = OperationPlan::prepare_with_stock(
+        m.operations[0].clone(),
+        &m.tools[0],
+        &stock,
+        m.initial_position_mm,
+        1,
+        &cancel,
+    )
+    .unwrap();
+    let length = |c: &Curve| c.prepare(1e-6).unwrap().length_mm();
+    let plan_distance = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // From the plunge's foot: the fed travel to the first cut, and its start.
+    let mut entry: Option<([f64; 3], f64)> = None;
+    let mut entries = 0;
+    while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+        match motion.kind {
+            MoveKind::Plunge => entry = Some((motion.curve.end(), 0.)),
+            MoveKind::Link | MoveKind::Lead => {
+                if let Some((_, travel)) = &mut entry {
+                    *travel += length(&motion.curve);
+                }
+            }
+            MoveKind::Cut => {
+                if let Some((foot, travel)) = entry.take() {
+                    entries += 1;
+                    let start = motion.curve.start();
+                    // The straight way: the entry's own step to its centre
+                    // (its helix radius, at most the cutter's 5 mm) then a
+                    // line to the pass.
+                    let straight = plan_distance(foot, start) + 2. * 5.;
+                    assert!(
+                        travel <= straight,
+                        "the entry at {foot:?} feeds {travel:.1} mm to a first cut at {start:?}, {:.1} mm away",
+                        plan_distance(foot, start)
+                    );
+                }
+            }
+            _ => {}
+        }
+        let delta = stock
+            .preview_sweep(&prepared, &motion, 1., m.sweep, &cancel)
+            .unwrap();
+        stock.apply_delta(&delta).unwrap();
+    }
+    assert!(entries > 0, "no stock-edge entry was made");
 }

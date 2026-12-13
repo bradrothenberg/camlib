@@ -2313,14 +2313,34 @@ impl PocketPlan {
             let center = [c[0], c[1], z];
             entry_line(&mut result, bottom, center, MoveKind::Link, feed);
             let root = entries.root(component);
-            let root3 = [root[0], root[1], z];
-            entry_line(&mut result, center, root3, MoveKind::Link, feed);
-            result.extend(
-                entries
-                    .route(root, target, z, cancel)?
-                    .into_iter()
-                    .map(|c| (c, MoveKind::Link, feed)),
-            );
+            let route = entries.route(root, target, z, cancel)?;
+            // A stock-edge entry's route runs along the layer's own guides
+            // from its attachment. When the first pass starts nearer the
+            // entry than that route reaches it (the guides joining the rings
+            // can lie on the far side of the stock), go straight, when the
+            // straight link passes the same source clearance test as the
+            // entry's own link to its attachment (#616). Helical entries keep
+            // the route: their centre is inside the stock.
+            let mut guided = norm(c, root);
+            for curve in &route {
+                guided += curve.prepare(self.operation.tolerance_mm)?.length_mm();
+            }
+            if entry.stock_edge
+                && norm(c, target) < guided
+                && self.link_geometry_fits_radius(c, target, self.radius)
+            {
+                entry_line(
+                    &mut result,
+                    center,
+                    [target[0], target[1], z],
+                    MoveKind::Link,
+                    feed,
+                );
+            } else {
+                let root3 = [root[0], root[1], z];
+                entry_line(&mut result, center, root3, MoveKind::Link, feed);
+                result.extend(route.into_iter().map(|c| (c, MoveKind::Link, feed)));
+            }
         }
         for (curve, _, _) in &result {
             if cancel.is_cancelled() {
