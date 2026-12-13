@@ -1074,6 +1074,9 @@ class Machine:
         ):
             if data[key] is None:
                 data.pop(key)
+        if self.crash_model is not None:
+            # The model's own form, which leaves its unset options out (#561).
+            data['crash_model'] = self.crash_model.to_dict()
         if not self.schedule_post_feeds:
             data.pop('schedule_post_feeds')
         for tool in data['tools']:
