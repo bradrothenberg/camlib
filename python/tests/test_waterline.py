@@ -206,6 +206,16 @@ class WaterlineTest(unittest.TestCase):
                 list(sim.run_operations())
             self.assertEqual(sim.state.completed, 0)
 
+    def test_empty_cut_policy_is_the_engines_default_or_a_strict_python_boolean(self):
+        op = example().waterline_job()["operations"][0]
+        self.assertIsNone(type(op).__dataclass_fields__["omit_empty_cuts"].default)
+        self.assertNotIn("omit_empty_cuts", op.to_dict())
+        self.assertIs(replace(op, omit_empty_cuts=True).to_dict()["omit_empty_cuts"], True)
+        self.assertIs(replace(op, omit_empty_cuts=False).to_dict()["omit_empty_cuts"], False)
+        for value in (0, 1, "false"):
+            with self.assertRaisesRegex(ValueError, "omit_empty_cuts"):
+                replace(op, omit_empty_cuts=value).to_dict()
+
     def test_explicit_reference_method_and_unknown_method_validation(self):
         config = example().waterline_job()
         op = config["operations"][0]

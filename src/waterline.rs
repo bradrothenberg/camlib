@@ -796,6 +796,12 @@ pub struct WaterlineOperation<G = SurfaceMesh> {
     /// (kind "ramp"). None: 3 degrees at the declared plunge feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<crate::entry::PocketEntry>,
+    /// Leave out each level's contours that lie wholly outside the original
+    /// stock by more than the cutter radius: a wall that is the stock's own
+    /// face, where the contour finishes nothing (#613). None or true: left
+    /// out (reported as `outside_stock_loops`); false: every contour kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omit_empty_cuts: Option<bool>,
 }
 impl<G> WaterlineOperation<G> {
     pub(crate) fn map_geometry<H, E>(
@@ -805,6 +811,7 @@ impl<G> WaterlineOperation<G> {
         Ok(WaterlineOperation {
             ramp: self.ramp,
             entry: self.entry,
+            omit_empty_cuts: self.omit_empty_cuts,
             limits: self.limits,
             contour_method: self.contour_method,
             id: self.id,
@@ -874,6 +881,11 @@ pub struct WaterlineReport {
     pub levels: usize,
     pub levels_completed: usize,
     pub empty_levels: usize,
+    /// Contours left out because they lie wholly outside the original stock
+    /// by more than the cutter radius (`omit_empty_cuts`, #613). Absent when
+    /// none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub outside_stock_loops: usize,
     /// Ball end mills: in-between levels on shallow slopes (#46) that cut
     /// something. Skipped when none did.
     #[serde(skip_serializing_if = "is_zero")]
@@ -2189,6 +2201,7 @@ impl WaterlinePlan {
             levels,
             levels_completed: 0,
             empty_levels: 0,
+            outside_stock_loops: 0,
             scallop_levels: 0,
             foot_levels,
             scallop_mm,
@@ -2474,6 +2487,11 @@ impl WaterlinePlan {
                     cancel,
                 )?;
                 self.add_gaps(z, gaps);
+                let before = loops.len();
+                loops.retain(|ring| {
+                    !self.outside_stock(ring.iter().map(|s| (s.a, s.b, s.arc)), None)
+                });
+                self.report.outside_stock_loops += before - loops.len();
                 self.report.shadow_error_mm =
                     Some(self.report.shadow_error_mm.unwrap_or(0.).max(error));
                 // Region boundaries run counter-clockwise outside and
@@ -2515,6 +2533,39 @@ impl WaterlinePlan {
             unreachable!("ball end mills are planned by next_ball_motion");
         }
     }
+    /// Whether `omit_empty_cuts` leaves out a contour: every stroke of it is
+    /// further than the cutter radius plus the tolerance from the original
+    /// stock rectangle, so the cutter there finishes nothing (#613).
+    ///
+    /// `ball_tip_z`: a ball end mill's tip height on the contour. The ball
+    /// misses the stock box when its centre is further than its radius (plus
+    /// the tolerance) from it in 3D, so with its centre `dz` above the stock
+    /// top it needs only `sqrt((r + tol)^2 - dz^2)` in plan; any other cutter
+    /// (None) needs its whole radius.
+    fn outside_stock(
+        &self,
+        strokes: impl IntoIterator<Item = (crate::Point, crate::Point, Option<(crate::Point, f64)>)>,
+        ball_tip_z: Option<f64>,
+    ) -> bool {
+        if self.op.omit_empty_cuts == Some(false) {
+            return false;
+        }
+        let reach = self.radius + self.op.tolerance_mm;
+        let dz = ball_tip_z.map_or(0., |z| (z + self.radius - self.spec.max_mm[2]).max(0.));
+        if dz > reach {
+            // The whole ball is above the stock top.
+            return true;
+        }
+        let clearance = (reach * reach - dz * dz).sqrt();
+        let mut any = false;
+        for (a, b, arc) in strokes {
+            any = true;
+            if !crate::stock::stroke_clear_of_stock(&self.spec, a, b, arc, clearance) {
+                return false;
+            }
+        }
+        any
+    }
     /// Ball end mills (#46): every level's contours as the pieces the level
     /// cuts - closed loops, or the runs the in-between levels, slope and
     /// region limits keep - each tied to the closed contour it was cut from,
@@ -2542,6 +2593,13 @@ impl WaterlinePlan {
             let mut slope_work = SurfaceWork::default();
             let mut loops: Vec<(usize, Vec<Stroke>)> = vec![];
             for mut ring in contours.loops {
+                if self.outside_stock(
+                    (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()], None)),
+                    Some(z),
+                ) {
+                    self.report.outside_stock_loops += 1;
+                    continue;
+                }
                 if self.op.reverse {
                     ring.reverse();
                 }

@@ -118,8 +118,12 @@ fn actual_recessed_cad_paths_preserve_entire_solid_sweeps_and_all_stock_cells() 
         let m: StreamManifest = serde_json::from_str(text).unwrap();
         m.validate().unwrap();
         let mut op = m.operations[1].clone();
-        if let Operation::Waterline(p) = &op {
+        if let Operation::Waterline(p) = &mut op {
             assert!(p.bottom_z_mm > 3. && p.bottom_z_mm < 3.02);
+            // The block's outer walls are the stock's own faces: keep the
+            // contours round them, which this test checks for gouges too
+            // (left out by default, #613).
+            p.omit_empty_cuts = Some(false);
         }
         if let Operation::Parallel(p) = &mut op {
             p.axis = axis;

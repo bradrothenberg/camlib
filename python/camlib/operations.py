@@ -59,6 +59,9 @@ class Waterline:
     # along a run, as the angle needs) and its feed (default the plunge feed).
     # None: 3 degrees at the cutting feed. Only RampEntry is accepted.
     entry: object | None = None
+    # Contours lying wholly outside the original stock by more than the cutter radius (a wall that is the stock's own
+    # face) finish nothing and are left out (None or True); False keeps every contour.
+    omit_empty_cuts: bool | None = None
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
@@ -73,6 +76,10 @@ class Waterline:
                 result.pop(key)
         if not result['ramp']:
             result.pop('ramp')
+        if self.omit_empty_cuts is not None and type(self.omit_empty_cuts) is not bool:
+            raise ValueError('omit_empty_cuts must be a boolean or None (contours outside the stock are left out)')
+        if self.omit_empty_cuts is None:
+            result.pop('omit_empty_cuts')
         _drop_default_slopes(result)
         return result
 

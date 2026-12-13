@@ -2936,3 +2936,91 @@ fn a_bottom_level_on_the_floor_finishes_the_walls_feet_within_the_scallop_bound(
         worst.1
     );
 }
+
+/// The block filling the fixture's stock (24 x 16, up to its top Z10) with a
+/// 12 x 8 pocket down to Z4: its outer walls are the stock's own faces.
+fn pocketed_block(m: &camlib::stream::StreamManifest) -> camlib::waterline::WaterlineOperation {
+    let quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| [[a, b, c], [a, c, d]];
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64, z: f64| {
+        quad([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z])
+    };
+    let wall = |a: [f64; 2], b: [f64; 2], z0: f64, z1: f64| {
+        quad([a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], z1], [a[0], a[1], z1])
+    };
+    let mut triangles = vec![];
+    for t in [
+        rect(0., 0., 24., 4., 10.),
+        rect(0., 12., 24., 16., 10.),
+        rect(0., 4., 6., 12., 10.),
+        rect(18., 4., 24., 12., 10.),
+        rect(6., 4., 18., 12., 4.),
+        wall([0., 0.], [24., 0.], 0., 10.),
+        wall([24., 0.], [24., 16.], 0., 10.),
+        wall([24., 16.], [0., 16.], 0., 10.),
+        wall([0., 16.], [0., 0.], 0., 10.),
+        wall([6., 4.], [6., 12.], 4., 10.),
+        wall([6., 12.], [18., 12.], 4., 10.),
+        wall([18., 12.], [18., 4.], 4., 10.),
+        wall([18., 4.], [6., 4.], 4., 10.),
+    ] {
+        triangles.extend(t);
+    }
+    let mut op = operation(m);
+    op.surface = SurfaceMesh {
+        version: 1,
+        units: "mm".into(),
+        triangles: triangles.into(),
+        surface_error_mm: 0.001,
+        source: serde_json::Value::Null,
+    };
+    op.top_z_mm = 9.;
+    op.bottom_z_mm = 4.5;
+    op
+}
+
+#[test]
+fn contours_round_walls_that_are_the_stocks_own_faces_are_left_out() {
+    use camlib::{motion::MoveKind, stock::Stock, waterline::WaterlinePlan};
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let r = m.tools[0].cutter.diameter_mm / 2.;
+    for omit in [None, Some(true), Some(false)] {
+        let mut op = pocketed_block(&m);
+        op.omit_empty_cuts = omit;
+        let mut plan = WaterlinePlan::prepare(
+            op,
+            &m.tools[0],
+            m.stock.height().unwrap(),
+            m.initial_position_mm,
+            1,
+            &cancel,
+        )
+        .unwrap();
+        let tool = m.tools[0].prepare().unwrap();
+        let mut stock = Stock::new(m.stock.height().unwrap().clone()).unwrap();
+        let (mut fed, mut outside) = (0, 0);
+        while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+            if motion.kind != MoveKind::Rapid && motion.kind != MoveKind::Retract {
+                fed += 1;
+                let (a, b) = (motion.curve.start(), motion.curve.end());
+                // Further from the stock than the ball radius: in air.
+                if [a, b].iter().any(|p| p[0] < -r || p[0] > 24. + r || p[1] < -r || p[1] > 16. + r) {
+                    outside += 1;
+                }
+            }
+            let delta = stock
+                .preview_sweep(&tool, &motion, 1., m.sweep, &cancel)
+                .unwrap();
+            stock.apply_delta(&delta).unwrap();
+        }
+        plan.finish_report(&cancel).unwrap();
+        assert!(fed > 0, "{omit:?}");
+        if omit == Some(false) {
+            assert!(outside > 0, "every contour kept: the loops round the block run outside it");
+            assert_eq!(plan.report().outside_stock_loops, 0);
+        } else {
+            assert_eq!(outside, 0, "{omit:?}: a fed move runs round the outside of the block");
+            assert!(plan.report().outside_stock_loops > 0, "{omit:?}");
+        }
+    }
+}

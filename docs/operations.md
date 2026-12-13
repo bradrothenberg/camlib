@@ -2495,6 +2495,14 @@ not include it). If a level's region
 still cannot be built, the operation is refused naming that level's Z and
 what to change, never with the kernel's vertex list.
 
+A level's contour that lies wholly outside the original stock finishes
+nothing: it goes round a wall that is the stock's own face, or along the top
+edge of one. Every stroke of it must be further from the stock's rectangle
+(exact distance) than the cutter radius plus `tolerance_mm`; for a ball whose
+centre stands `dz` above the stock top, than `sqrt((r + tolerance_mm)^2 - dz^2)`
+(the ball then misses the stock box in 3D). It is left out and counted in the report's
+`outside_stock_loops` (#613); `omit_empty_cuts=False` keeps every contour.
+
 A gap of the part narrower than the cutter (a slot, a notch: narrower than
 twice the offset) is closed by the grown shadow, so the level passes over it
 and leaves the material in it (#568). Every level measures, for each band

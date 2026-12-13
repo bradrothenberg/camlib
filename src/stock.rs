@@ -71,6 +71,26 @@ fn segment_rect_distance(a: [f64; 2], b: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -
         ])
         .fold(f64::INFINITY, f64::min)
 }
+/// Whether a cutter of plan-view radius `clearance` following the straight
+/// stroke `a`..`b`, or the arc from `a` about `arc.0` turning `arc.1` radians
+/// (positive counter-clockwise), stays clear of the stock's original
+/// rectangle: its exact distance from it exceeds `clearance` (#613). It says
+/// nothing about the stock's top.
+pub(crate) fn stroke_clear_of_stock(
+    spec: &StockSpec,
+    a: [f64; 2],
+    b: [f64; 2],
+    arc: Option<([f64; 2], f64)>,
+    clearance: f64,
+) -> bool {
+    let lo = [spec.min_mm[0], spec.min_mm[1]];
+    let hi = [spec.max_mm[0], spec.max_mm[1]];
+    let distance = match arc {
+        None => segment_rect_distance(a, b, lo, hi),
+        Some((center, sweep)) => arc_rect_distance(a, center, sweep, lo, hi),
+    };
+    clearance.is_finite() && distance > clearance
+}
 /// Whether the direction `angle` lies on the arc starting at `start_angle` and
 /// turning `sweep` (positive counter-clockwise).
 fn angle_on_arc(angle: f64, start_angle: f64, sweep: f64) -> bool {
