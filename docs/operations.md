@@ -1940,7 +1940,9 @@ XY, less the mesh's `surface_error_mm`, plus `stock_to_leave_mm`. Where that is
 above the original stock top, the whole cutter is above the stock there. A face
 that is the stock's own top finished with stock to leave is the usual case: the
 passes would run that far above it. Each facet's height is linear along a pass
-segment, so those stretches are exact intervals, not samples. An air stretch
+segment, so those stretches are exact intervals, not samples. A stretch is
+measured along the pass, across the ends of its segments, so a pattern pass made
+of short chords loses its air as a raster row does (#626). An air stretch
 shorter than the cutter radius is kept, since cutting through it costs less
 than a retract. The rest of each pass is cut as its own pass, entered and left
 as slope-limited passes are. The report gives `empty_cut_mm` and

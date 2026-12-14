@@ -538,3 +538,49 @@ fn passes_over_a_rim_that_is_the_stock_top_are_left_out_and_cut_nothing() {
     assert!(skin_report.get("empty_cut_mm").is_none(), "{skin_report}");
     assert_eq!(skin.len(), skin_kept.len());
 }
+
+/// #626: a spiral is one pass of short chords, much shorter than the cutter radius. Over the dish's rim (the stock top,
+/// leaving 0.3 mm) its outer turns run above the stock, and those stretches are left out although no single chord is
+/// as long as the shortest stretch worth a retract. The stock left is the same as with every pass kept.
+#[test]
+fn spiral_turns_over_a_rim_that_is_the_stock_top_are_left_out() {
+    let m = fixture();
+    let mut op = operation(
+        &m,
+        FinishPattern::Spiral {
+            center_mm: [8., 8.],
+            inner_radius_mm: 0.,
+            outer_radius_mm: None,
+            outward: false,
+            clockwise: false,
+        },
+    );
+    op.surface = dish();
+    op.stock_to_leave_mm = 0.3;
+    let (omitted, report, left) = run_on_block(&m, op.clone(), 8.);
+    let (kept, kept_report, kept_left) = run_on_block(&m, ParallelOperation { omit_empty_cuts: Some(false), ..op.clone() }, 8.);
+    assert!(kept_report.get("empty_cut_mm").is_none(), "{kept_report}");
+    let longest = kept
+        .iter()
+        .filter(|m| m.kind == MoveKind::Cut)
+        .map(|m| {
+            let (a, b) = (m.curve.start(), m.curve.end());
+            (b[0] - a[0]).hypot(b[1] - a[1])
+        })
+        .fold(0., f64::max);
+    // The fixture's ball has radius 2, the shortest air stretch left out.
+    assert!(longest < 2., "longest spiral chord {longest} mm");
+    let air = report["empty_cut_mm"].as_f64().unwrap_or(0.);
+    // The rim is three quarters of the stock in plan; the spiral's outermost turns also reach past the stock.
+    assert!(air > 0.4 * fed_mm(&kept), "{air} of {}", fed_mm(&kept));
+    assert!(fed_mm(&omitted) < 0.6 * fed_mm(&kept), "{} vs {}", fed_mm(&omitted), fed_mm(&kept));
+    assert_eq!(left.cells().len(), kept_left.cells().len());
+    let band = op.path_error_mm + op.safety_margin_mm;
+    let upper = left
+        .cells()
+        .iter()
+        .zip(kept_left.cells())
+        .map(|(a, b)| (a.upper_mm - b.upper_mm).abs())
+        .fold(0., f64::max);
+    assert!(upper <= band, "upper bounds differ by {upper}, more than {band}");
+}

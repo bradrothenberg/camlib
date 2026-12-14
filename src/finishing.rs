@@ -573,17 +573,22 @@ pub(crate) fn air_runs(
     let mut visit = 0usize;
     let mut out = Vec::new();
     let (mut omitted, mut stretches) = (0f64, 0usize);
+    // Air stretches by arc length along the pass (#626): a pattern pass is
+    // many short chords, so a stretch is measured across segment ends
+    // before min_air_mm is applied to it.
     let mut air: Vec<[f64; 2]> = Vec::new();
+    let mut segment: Vec<[f64; 2]> = Vec::new();
     for pass in passes {
         if cancel.is_cancelled() {
             return Err("finishing air check cancelled".into());
         }
-        let mut run: Vec<[f64; 2]> = Vec::new();
+        air.clear();
+        let mut along = 0f64;
         for w in pass.windows(2) {
             let (a, b) = (w[0], w[1]);
             let d = [b[0] - a[0], b[1] - a[1]];
             let length = d[0].hypot(d[1]);
-            air.clear();
+            segment.clear();
             if length > 0.
                 && a[0].max(b[0]) >= lo[0]
                 && a[0].min(b[0]) <= hi[0]
@@ -631,48 +636,72 @@ pub(crate) fn air_runs(
                                 t1 = t1.min(-h0 / dh);
                             }
                             if t1 > t0 {
-                                air.push([t0, t1]);
+                                segment.push([t0, t1]);
                             }
                         }
                     }
                 }
             }
-            // Merge, then keep air stretches of at least min_air_mm.
-            air.sort_by(|x, y| x[0].total_cmp(&y[0]));
-            let mut merged: Vec<[f64; 2]> = Vec::with_capacity(air.len());
-            for &[s, e] in air.iter() {
-                match merged.last_mut() {
-                    Some(last) if s <= last[1] => last[1] = last[1].max(e),
-                    _ => merged.push([s, e]),
-                }
-            }
-            merged.retain(|[s, e]| (e - s) * length >= min_air_mm);
-            let at = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
-            let mut start = 0f64;
-            for &[s, e] in merged.iter().chain(std::iter::once(&[1., 1.])) {
-                if s > start {
-                    if start > 0. || run.is_empty() {
-                        if run.len() >= 2 {
-                            out.push(std::mem::take(&mut run));
-                        }
-                        run.clear();
-                        run.push(at(start));
-                    }
-                    run.push(at(s));
-                }
-                if e > s {
-                    omitted += (e - s) * length;
-                    stretches += 1;
-                    if run.len() >= 2 {
-                        out.push(std::mem::take(&mut run));
-                    }
-                    run.clear();
-                }
-                start = e;
+            air.extend(
+                segment
+                    .iter()
+                    .map(|&[t0, t1]| [along + t0 * length, along + t1 * length]),
+            );
+            along += length;
+        }
+        // Merge (stretches that meet, within a hair, are one), then keep
+        // air stretches of at least min_air_mm: cutting through a shorter
+        // one costs less than a retract, and keeping a move is always safe.
+        air.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        let mut merged: Vec<[f64; 2]> = Vec::with_capacity(air.len());
+        for &[s, e] in air.iter() {
+            match merged.last_mut() {
+                Some(last) if s <= last[1] + 1e-9 => last[1] = last[1].max(e),
+                _ => merged.push([s, e]),
             }
         }
-        if run.len() >= 2 {
-            out.push(run);
+        merged.retain(|[s, e]| e - s >= min_air_mm);
+        if merged.is_empty() {
+            out.push(pass);
+            continue;
+        }
+        // The pass outside the stretches, each piece cut as its own pass.
+        let mut cumulative = Vec::with_capacity(pass.len());
+        let mut total = 0f64;
+        cumulative.push(0.);
+        for w in pass.windows(2) {
+            total += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+            cumulative.push(total);
+        }
+        let point = |l: f64| {
+            let i = cumulative
+                .partition_point(|&c| c <= l)
+                .clamp(1, pass.len() - 1);
+            let (c0, c1) = (cumulative[i - 1], cumulative[i]);
+            let t = if c1 > c0 {
+                ((l - c0) / (c1 - c0)).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let (a, b) = (pass[i - 1], pass[i]);
+            [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+        };
+        let mut start = 0f64;
+        for &[s, e] in merged.iter().chain(std::iter::once(&[total, total])) {
+            let s = s.min(total);
+            if s > start {
+                let mut run = vec![point(start)];
+                let inside = cumulative.partition_point(|&c| c <= start)
+                    ..cumulative.partition_point(|&c| c < s);
+                run.extend_from_slice(&pass[inside]);
+                run.push(point(s));
+                out.push(run);
+            }
+            if e > s {
+                omitted += e.min(total) - s;
+                stretches += 1;
+            }
+            start = start.max(e);
         }
     }
     Ok(AirRuns {
@@ -3339,4 +3368,57 @@ fn plunge_excess(
         }
     }
     (excess, admitted)
+}
+
+#[cfg(test)]
+mod air_tests {
+    use super::*;
+
+    /// A flat square facet pair over 0..10 at Z8 (the stock top), and a pass along y = 5 in 0.25 mm chords.
+    fn plate() -> SurfaceMesh {
+        let (a, b, c, d) = ([0., 0., 8.], [10., 0., 8.], [10., 10., 8.], [0., 10., 8.]);
+        SurfaceMesh {
+            version: 1,
+            units: "mm".into(),
+            triangles: std::sync::Arc::new(vec![[a, b, c], [a, c, d]]),
+            surface_error_mm: 0.,
+            source: serde_json::json!({"model": "plate", "revision": "1"}),
+        }
+    }
+
+    fn chords(from: f64, to: f64) -> Vec<[f64; 2]> {
+        let n = ((to - from) / 0.25).round() as usize;
+        (0..=n)
+            .map(|k| [from + (to - from) * k as f64 / n as f64, 5.])
+            .collect()
+    }
+
+    /// #626: the stretch over the plate is 10 mm of 0.25 mm chords. It is left out whole, with the pass off the plate
+    /// on either side kept; a 2 mm stretch (shorter than min_air_mm 3) of the same chords is kept.
+    #[test]
+    fn air_is_measured_along_the_pass_not_per_chord() {
+        let cancel = || false;
+        let out = air_runs(vec![chords(-4., 14.)], &plate(), 0.3, 8., 3., &cancel).unwrap();
+        assert_eq!(out.stretches, 1);
+        assert!((out.omitted_mm - 10.).abs() < 1e-9, "{}", out.omitted_mm);
+        assert_eq!(out.passes.len(), 2);
+        let (first, second) = (&out.passes[0], &out.passes[1]);
+        assert_eq!(first[0], [-4., 5.]);
+        assert!((first.last().unwrap()[0] - 0.).abs() < 1e-9, "{first:?}");
+        assert!((second[0][0] - 10.).abs() < 1e-9, "{second:?}");
+        assert_eq!(*second.last().unwrap(), [14., 5.]);
+        // Every vertex kept is one of the pass's own, off the plate.
+        assert!(
+            first
+                .iter()
+                .chain(second)
+                .all(|p| p[0] <= 1e-9 || p[0] >= 10. - 1e-9)
+        );
+        let short = air_runs(vec![chords(8., 12.)], &plate(), 0.3, 8., 3., &cancel).unwrap();
+        assert_eq!(short.stretches, 0);
+        assert_eq!(short.passes, vec![chords(8., 12.)]);
+        // Not above the top (no stock to leave): nothing is air.
+        let flush = air_runs(vec![chords(-4., 14.)], &plate(), 0., 8., 3., &cancel).unwrap();
+        assert_eq!(flush.passes, vec![chords(-4., 14.)]);
+    }
 }
