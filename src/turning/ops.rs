@@ -3143,11 +3143,6 @@ fn piece_of(seg: &Seg, (s0, p0): (f64, [f64; 2]), (s1, p1): (f64, [f64; 2])) -> 
     (s1 > s0 && piece.length() > 1e-9).then_some(piece)
 }
 
-/// How close to the follow limit a straight stretch of a finishing path
-/// counts as at it (#541): the floating-point noise of a stretch drawn at
-/// that angle, far below any turn its posted words can give it.
-const AT_THE_LIMIT: f64 = 1e-6;
-
 /// How far the direction of a line `length` long may turn when each of its
 /// ends is posted within `rounding` on each axis (#526): its vector moves by
 /// at most 2 sqrt(2) rounding (with a hair more for the floating point).
@@ -3164,20 +3159,19 @@ pub(crate) fn posted_turn(length: f64, rounding: f64) -> Option<f64> {
 /// without passing below the path: `limit`, or the line's own fall where it
 /// is the line itself that is (nearly) at the limit (#541).
 ///
-/// A line falling at the limit (within `AT_THE_LIMIT`), where its posted
-/// words' rounding may turn it steeper (`posted_turn` for its length, the
-/// setup's tolerance `rounding` on each axis), counts as steeper (#541):
-/// followed, its posted words may describe a descent the insert's trailing
-/// side leads, and the posted program's replay refused what the plan
-/// released, as #526's bridge was. It is bridged instead, shallower than
-/// itself. A line no longer than 2 sqrt(2) rounding keeps the plain test.
+/// A falling line that its posted words' rounding may turn steeper than the
+/// limit (its fall plus `posted_turn` for its length, the setup's tolerance
+/// `rounding` on each axis, beyond the limit) counts as steeper: followed,
+/// its posted words may describe a descent the insert's trailing side
+/// leads, and the posted program's replay refuses what the plan released,
+/// as #526's bridge was. #541 found it for a line at the limit; #577 for a
+/// 15 mm taper a tenth of its turn shallower ("the depth of cut reaches the
+/// insert's back"). It is bridged instead, shallower than itself (the
+/// bridge falls at the limit less its own turn). A line no longer than
+/// 2 sqrt(2) rounding keeps the plain test.
 ///
 /// Not where the limit is a right angle (an insert that follows any
 /// single-valued profile): a wall there is followed as before.
-///
-/// Only at the limit (#541 measured the stretch at it): a line shallower by
-/// less than its turn but more than that is followed as before; whether
-/// its posted words flip the back check is left to #577.
 fn steep_from(seg: &Seg, limit: f64, rounding: f64) -> Option<(f64, [f64; 2], bool, f64)> {
     use std::f64::consts::PI;
     let steep = |phi: f64| phi > limit + 1e-9;
@@ -3188,7 +3182,6 @@ fn steep_from(seg: &Seg, limit: f64, rounding: f64) -> Option<(f64, [f64; 2], bo
     if let Seg::Line { a, b } = *seg
         && rounding > 0.
         && phi0 > 0.
-        && phi0 >= limit - AT_THE_LIMIT
         && limit < std::f64::consts::FRAC_PI_2
         && posted_turn((b[0] - a[0]).hypot(b[1] - a[1]), rounding)
             .is_some_and(|turn| phi0 + turn > limit)
@@ -10641,6 +10634,126 @@ test_tool("groove_in".into(), Insert::Groove { width_mm: 3.,
                     crate::turning::chucking_tests::at_limit_replays(j, "finish", "dnmg", moved);
                 assert!(found >= 1, "{name}: no move near the limit");
                 assert!(refused.is_empty(), "{name}, moved {moved:?}: {refused:?}");
+            }
+        }
+    }
+
+    /// The #526 job with `profile` ([radius, z] points after the 18 mm
+    /// shoulder at z -12) running down to a 10 mm waist and on to z -45.
+    fn under_limit_job(after_shoulder: &[[f64; 2]]) -> TurningJob {
+        let mut j = back_taper_job();
+        let mut points = vec![[0., 0., 0.], [18., 0., 0.], [18., -12., 0.]];
+        points.extend(after_shoulder.iter().map(|p| [p[0], p[1], 0.]));
+        points.push([10., -45., 0.]);
+        j.part = serde_json::from_value(serde_json::json!({ "points": points })).unwrap();
+        j.operations
+            .retain(|o| !matches!(o, TurnOperation::Groove { .. }));
+        j
+    }
+
+    #[test]
+    fn lines_just_shallower_than_the_follow_limit_replay_with_rounded_words() {
+        // #577: a line shallower than the insert's follow limit by less
+        // than the turn its posted words can give it (#541 bridged only
+        // those at the limit). Two kinds: a long taper, and a short piece at
+        // a corner (a large turn), each half and a tenth of its turn under
+        // the limit. Measured before: all were followed, and the 15 mm taper
+        // a tenth under, posted with its end rounded the steepening way, was
+        // refused by the replay ("the depth of cut reaches the insert's
+        // back"). Now each is bridged at the limit less the bridge's own
+        // turn: no finishing line is left that its rounding could tip past
+        // the limit, the few micrometres under the bridge are reported left
+        // for another tool, and every move near the limit replays.
+        let j = back_taper_job();
+        let setting = j.tools.iter().find(|t| t.tool.id == "dnmg").unwrap();
+        let geom = tool_geometry(&setting.tool, j.controlled_point).unwrap();
+        let fall = follow_limit(&geom, true);
+        let tol = j.tolerance_mm;
+        // The long taper: 8 mm of radius.
+        let long = |under: f64| {
+            let l = 8. / fall.sin();
+            let angle = fall - under * posted_turn(l, tol).unwrap();
+            vec![[10., -12. - 8. / angle.tan()]]
+        };
+        // The short piece: 0.02 mm long off the shoulder's edge, then a
+        // 30-degree taper down to the waist.
+        let short = |under: f64| {
+            let l = 0.02;
+            let angle = fall - under * posted_turn(l, tol).unwrap();
+            let p = [18. - l * angle.sin(), -12. - l * angle.cos()];
+            let thirty = 30f64.to_radians();
+            vec![p, [10., p[1] - (p[0] - 10.) / thirty.tan()]]
+        };
+        let cases = [0.5, 0.1].into_iter().flat_map(|under| {
+            [
+                (format!("long taper {under} of its turn under"), long(under)),
+                (
+                    format!("short corner piece {under} of its turn under"),
+                    short(under),
+                ),
+            ]
+        });
+        for (name, profile) in cases {
+            let j = under_limit_job(&profile);
+            let planned = plan(&j).unwrap_or_else(|e| panic!("{name}: {e}"));
+            // Bridged: a little of the profile under the shoulder is left
+            // for another tool.
+            let finish = planned.reports.iter().find(|r| r.id == "finish").unwrap();
+            let left = &finish.left_for_another_tool_z_mm;
+            assert!(
+                !left.is_empty() && left.iter().all(|z| z[1] <= -12. + 1e-6),
+                "{name}: {left:?}"
+            );
+            // No falling finishing line its posted words could turn steeper
+            // than the limit.
+            let tippable: Vec<[f64; 6]> = planned
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Motion { motion }
+                        if motion.operation == "finish" && motion.kind != MoveKind::Rapid =>
+                    {
+                        let Curve::Line { start, end } = motion.curve else {
+                            return None;
+                        };
+                        let (dr, dz) = (end[0] - start[0], end[2] - start[2]);
+                        let angle = (-dr).atan2(-dz);
+                        let turn = posted_turn(dr.hypot(dz), tol)?;
+                        (dr < 0. && dz < 0. && angle + turn > fall + 1e-9)
+                            .then_some([start[0], start[2], end[0], end[2], angle, turn])
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(tippable.is_empty(), "{name}: {tippable:?}");
+            for moved in [
+                [0.0005, 0.0005],
+                [0.0005, 0.],
+                [0., 0.0005],
+                [0.00025, 0.0005],
+            ] {
+                let (found, refused) =
+                    crate::turning::chucking_tests::at_limit_replays(&j, "finish", "dnmg", moved);
+                // The long taper's bridge falls near the limit; the corner
+                // piece's is short and much shallower (its own turn is
+                // large), so nothing of it is near the limit.
+                let long = name.starts_with("long");
+                assert!(found >= 1 || !long, "{name}: no move near the limit");
+                assert!(refused.is_empty(), "{name}, moved {moved:?}: {refused:?}");
+            }
+            if name.starts_with("long") {
+                // The replay still refuses a descent steeper than the
+                // insert follows by more than any rounding.
+                let (_, refused) = crate::turning::chucking_tests::at_limit_replays(
+                    &j,
+                    "finish",
+                    "dnmg",
+                    [0., 0.2],
+                );
+                assert!(
+                    !refused.is_empty(),
+                    "{name}: a 0.2 mm steeper end was taken"
+                );
             }
         }
     }
