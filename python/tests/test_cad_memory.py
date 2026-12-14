@@ -12,6 +12,7 @@ mesh is the same as before, facet for facet.
 
 import os
 import re
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -108,6 +109,39 @@ class MeshMemoryTest(unittest.TestCase):
         self.assertEqual(frozen, (((0, 0, 0), (1, 0, 0), (0, 1, 0)),))
         kept = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
         self.assertIs(SurfaceMesh([kept]).triangles[0], kept)
+
+
+def _bumps():
+    """Four hemispherical bumps on a 30 x 30 mm plate: analytic faces the refinement divides many times over (#574,
+    synthetic)."""
+    plate = cq.Workplane("XY").box(30, 30, 4, centered=(True, True, False))
+    for x in (-7.5, 7.5):
+        for y in (-7.5, 7.5):
+            plate = plate.union(cq.Workplane("XY").sphere(5).translate((x, y, 4)))
+    return plate.val()
+
+
+@unittest.skipIf(cq is None, "CadQuery is not installed")
+class MeshPeakTest(unittest.TestCase):
+    """The export's peak is a few hundred bytes an output facet (#574): its face meshes, refinement queue and facet
+    maps are flat arrays, not tuples and maps keyed by them. Measured with tracemalloc (Python's own allocations, the
+    same on every run), the result included: about 480 bytes a facet for the bumps and 440 for the loft, where tuples
+    and tuple-keyed maps took 1,025 and 882."""
+
+    def peak_per_facet(self, part):
+        tracemalloc.start()
+        try:
+            mesh = export_surface_mesh(part, max_error_mm=0.005)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        return peak / len(mesh.triangles)
+
+    def test_analytic_faces(self):
+        self.assertLess(self.peak_per_facet(_bumps()), 640)
+
+    def test_spline_faces(self):
+        self.assertLess(self.peak_per_facet(_loft()), 640)
 
 
 if __name__ == "__main__":
