@@ -347,3 +347,14 @@ class FacingTest(unittest.TestCase):
                         print(
                             f"Clamps {axis} reverse={reverse}: {len(moves)} moves, {seconds:.3f} modeled s, {stock_left}"
                         )
+
+
+class FacingFloorStockTest(unittest.TestCase):
+    """#618: floor stock to leave reaches the engine only when given."""
+
+    def test_bottom_allowance_is_sent_when_given(self):
+        facing = example().facing_job()["operations"][0]
+        self.assertNotIn("bottom_allowance_mm", facing.to_dict())
+        left = replace(facing, bottom_allowance_mm=0.3).to_dict()
+        self.assertEqual(left["bottom_allowance_mm"], 0.3)
+        self.assertEqual(left["floor_z_mm"], facing.floor_z_mm)

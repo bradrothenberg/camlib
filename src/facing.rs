@@ -33,6 +33,11 @@ pub struct FacingOperation {
     pub id: String,
     pub tool: String,
     pub floor_z_mm: f64,
+    /// Floor stock to leave (#618): the passes face down to this far above
+    /// `floor_z_mm`, for a finish pass afterwards, as `bottom_allowance_mm`
+    /// does on Pocket, Contour and Roughing. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_allowance_mm: Option<f64>,
     pub stepdown_mm: f64,
     pub stepover_mm: f64,
     pub clearance_z_mm: f64,
@@ -71,6 +76,9 @@ pub struct FacingReport {
     pub rows_per_pass: usize,
     pub row_pitch_mm: f64,
     pub target_z_mm: f64,
+    /// The floor stock left above `floor_z_mm` (`target_z_mm` includes it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom_allowance_mm: Option<f64>,
     pub stock_xy_min_mm: [f64; 2],
     pub stock_xy_max_mm: [f64; 2],
     pub center_xy_min_mm: [f64; 2],
@@ -139,7 +147,7 @@ const PLANNING_CANCELLED: &str = "facing planning cancelled";
 
 impl FacingPlan {
     pub fn prepare(
-        op: FacingOperation,
+        mut op: FacingOperation,
         assembly: &ToolAssembly,
         spec: &StockSpec,
         initial: Vec3,
@@ -148,6 +156,28 @@ impl FacingPlan {
     ) -> Result<Self, String> {
         if cancel.is_cancelled() {
             return Err(PLANNING_CANCELLED.into());
+        }
+        // Floor stock to leave: every pass, check and report below faces to
+        // the raised floor, so the passes stop that far above floor_z_mm.
+        let allowance = op.bottom_allowance_mm.take().filter(|a| *a != 0.);
+        if let Some(a) = allowance {
+            if !(a.is_finite() && a > 0.) {
+                return Err(format!(
+                    "facing bottom_allowance_mm {a} must be a positive finite number (0 or none leaves no floor stock)"
+                ));
+            }
+            if !(op.floor_z_mm.is_finite() && op.floor_z_mm + a < spec.max_mm[2]) {
+                return Err(format!(
+                    "facing bottom_allowance_mm {a} puts the faced floor at Z{} (floor_z_mm {} plus the allowance), not below the stock top Z{}: lower floor_z_mm or leave less",
+                    op.floor_z_mm + a,
+                    op.floor_z_mm,
+                    spec.max_mm[2]
+                ));
+            }
+            op.floor_z_mm += a;
+            let mut plan = Self::prepare(op, assembly, spec, initial, first_id, cancel)?;
+            plan.report.bottom_allowance_mm = Some(a);
+            return Ok(plan);
         }
         if let Some(limits) = op.limits.clone().filter(|l| !l.is_empty()) {
             return Self::prepare_limited(op, limits, assembly, spec, initial, first_id, cancel);
@@ -384,6 +414,7 @@ impl FacingPlan {
             rows_per_pass: rows,
             row_pitch_mm: pitch,
             target_z_mm: op.floor_z_mm,
+            bottom_allowance_mm: None,
             stock_xy_min_mm: [spec.min_mm[0], spec.min_mm[1]],
             stock_xy_max_mm: [spec.max_mm[0], spec.max_mm[1]],
             center_xy_min_mm: xymin,

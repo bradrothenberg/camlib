@@ -714,3 +714,55 @@ fn a_facing_floor_at_the_stock_top_says_there_is_nothing_to_face() {
         "{error}"
     );
 }
+
+/// #618: floor stock to leave. Facing to 8 with 0.5 left is, move for move, facing to 8.5; the report says both. The
+/// stock it leaves is faced at 8.5, checked on the stock cells independently of the planner. An allowance that would
+/// put the faced floor at or above the stock top, or a negative one, is refused.
+#[test]
+fn bottom_allowance_faces_that_far_above_the_floor() {
+    let cancel = AtomicBool::new(false);
+    let m = fixture();
+    let mut op = operation();
+    op.floor_z_mm = 8.;
+    op.bottom_allowance_mm = Some(0.5);
+    let mut raised = operation();
+    raised.floor_z_mm = 8.5;
+    let mut left = plan(op.clone(), &m);
+    let mut same = plan(raised, &m);
+    assert_eq!(left.report().target_z_mm, 8.5);
+    assert_eq!(left.report().bottom_allowance_mm, Some(0.5));
+    assert_eq!(same.report().bottom_allowance_mm, None);
+    let mut stock = Stock::new(m.stock.height().unwrap().clone()).unwrap();
+    let mut error = 0f64;
+    let mut count = 0;
+    while let Some(motion) = left.next_motion_with_stock(&stock, &cancel).unwrap() {
+        let other = same.next_motion_with_stock(&stock, &cancel).unwrap().unwrap();
+        assert_eq!(motion.curve.start(), other.curve.start());
+        assert_eq!(motion.curve.end(), other.curve.end());
+        assert_eq!(motion.kind, other.kind);
+        error = error.max(commit(&mut stock, &motion, &m));
+        count += 1;
+    }
+    assert!(same.next_motion_with_stock(&stock, &cancel).unwrap().is_none());
+    assert!(count > 0);
+    // Inside the stock outline every cell is faced to 8.5: none higher, none cut lower.
+    let spec = m.stock.height().unwrap();
+    let (mut highest, mut lowest) = (f64::NEG_INFINITY, f64::INFINITY);
+    for cell in stock.cells() {
+        highest = highest.max(cell.upper_mm);
+        lowest = lowest.min(cell.lower_mm);
+    }
+    assert!(highest <= 8.5 + error + 1e-9, "a cell stands at {highest}, above the faced floor 8.5 (error {error})");
+    assert!(lowest >= 8.5 - error - 1e-9, "a cell is cut to {lowest}, below the faced floor 8.5 (error {error})");
+    assert!(spec.max_mm[2] > 8.5);
+    let refused = |allowance: f64| {
+        let mut op = operation();
+        op.floor_z_mm = 8.;
+        op.bottom_allowance_mm = Some(allowance);
+        FacingPlan::prepare(op, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap()
+    };
+    let high = refused(spec.max_mm[2] - 8.);
+    assert!(high.contains("not below the stock top"), "{high}");
+    let negative = refused(-0.1);
+    assert!(negative.contains("must be a positive finite number"), "{negative}");
+}

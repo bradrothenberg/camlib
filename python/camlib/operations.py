@@ -1648,13 +1648,16 @@ class Facing:
     # 'climb' or 'conventional' milling with a clockwise spindle: needs
     # mode='one_way' and axis 'x' or 'y', and sets reverse (#618).
     cutting_sense: str | None = field(default=None, kw_only=True)
+    # Floor stock to leave (#618): the passes face down to this far above
+    # floor_z_mm, for a finish pass afterwards. None leaves none.
+    bottom_allowance_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         sense = result.pop("cutting_sense")
         result["reverse"] = _rows_reverse(sense, self.axis, self.mode == "one_way", self.reverse, "mode='one_way'")
         result.update(kind="facing", tool=getattr(self.tool, "id", self.tool))
-        for key in ('retract_z_mm', 'feed_z_mm', 'auto_rapid_mm_min'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'auto_rapid_mm_min', 'bottom_allowance_mm'):
             if result[key] is None:
                 result.pop(key)
         return result

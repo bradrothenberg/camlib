@@ -108,6 +108,13 @@ mills. Indexable rows use the profile's floor-cutting width, and each stepdown
 must respect the assembly's maximum depth of cut. See
 [indexable geometry and limits](indexable-geometry.md).
 
+`bottom_allowance_mm` (#618) leaves floor stock for a finish pass afterwards,
+the same name and meaning as on Pocket, Contour and Roughing. The passes face
+down to `floor_z_mm` plus the allowance, which must stay below the stock top.
+Stepdowns, the cutting-length check and the limits all use that raised floor.
+The report's `target_z_mm` is the raised floor, and `bottom_allowance_mm`
+repeats the allowance. None or 0 leaves no floor stock.
+
 `axis="auto"` compares the complete existing X and Y routes (including entry,
 retracts, overtravel and returns). Declare a positive `auto_rapid_mm_min` for
 scoring rapids. The report gives the selected `axis` and `auto_axis_seconds`
