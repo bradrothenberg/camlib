@@ -390,6 +390,91 @@ fn scallop_offsets_cover_the_dome_without_gouging() {
     assert!(stock.volume().removed_lower_mm3 > 8.);
 }
 
+/// Cutting length turning clockwise and counter-clockwise about the dome's
+/// axis (8, 8), seen from above: each cut's start-to-end chord against the
+/// axis. A chord nearly through the axis (a step between passes) counts as
+/// neither.
+fn turning_about_the_dome(motions: &[Motion]) -> (f64, f64) {
+    let (mut clockwise, mut counter) = (0., 0.);
+    for motion in motions.iter().filter(|m| m.kind == MoveKind::Cut) {
+        let (a, b) = (motion.curve.start(), motion.curve.end());
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length = dx.hypot(dy);
+        let (rx, ry) = (a[0] - 8., a[1] - 8.);
+        let r = rx.hypot(ry);
+        if length == 0. || r == 0. {
+            continue;
+        }
+        let sine = (rx * dy - ry * dx) / (r * length);
+        if sine < -0.2 {
+            clockwise += length;
+        } else if sine > 0.2 {
+            counter += length;
+        }
+    }
+    (clockwise, counter)
+}
+
+#[test]
+fn scallop_passes_are_climb_by_default_and_conventional_when_asked() {
+    // The passes work inward round the dome: the stock still to cut is
+    // inside each pass, so climb (it on the cutter's right, clockwise
+    // spindle) runs clockwise and conventional counter-clockwise (#618).
+    // Before, each pass ran whichever way its contour was traced.
+    let m = fixture();
+    let mut op = operation(&m, FinishPattern::Scallop);
+    op.stepover_mm = 0.5;
+    let (climb, _, _) = run(&m, op.clone());
+    let (clockwise, counter) = turning_about_the_dome(&climb);
+    assert!(clockwise > 100. && counter < 0.01 * clockwise, "{clockwise} {counter}");
+    op.cutting_sense = Some(camlib::adaptive::CuttingSense::Climb);
+    let (stated, _, _) = run(&m, op.clone());
+    assert_eq!(turning_about_the_dome(&stated), (clockwise, counter));
+    op.cutting_sense = Some(camlib::adaptive::CuttingSense::Conventional);
+    let (conventional, _, _) = run(&m, op.clone());
+    let (cw, ccw) = turning_about_the_dome(&conventional);
+    assert!(ccw > 100. && cw < 0.01 * ccw, "{cw} {ccw}");
+    // The intrinsic field is turned the same way.
+    op.pattern = FinishPattern::ScallopIntrinsic;
+    op.cutting_sense = None;
+    let (intrinsic, _, _) = run(&m, op);
+    let (cw, ccw) = turning_about_the_dome(&intrinsic);
+    assert!(cw > 100. && ccw < 0.01 * cw, "{cw} {ccw}");
+}
+
+#[test]
+fn cutting_sense_is_refused_on_patterns_that_set_their_own_direction() {
+    let m = fixture();
+    for pattern in [
+        FinishPattern::Raster,
+        FinishPattern::Spiral {
+            center_mm: [8., 8.],
+            inner_radius_mm: 0.,
+            outer_radius_mm: None,
+            outward: false,
+            clockwise: false,
+        },
+    ] {
+        let mut op = operation(&m, pattern);
+        op.cutting_sense = Some(camlib::adaptive::CuttingSense::Climb);
+        let cancel = AtomicBool::new(false);
+        let error = ParallelPlan::prepare(
+            op,
+            &m.tools[0],
+            m.stock.height().unwrap(),
+            m.initial_position_mm,
+            1,
+            &cancel,
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            error.contains("cutting_sense applies to the scallop pattern only"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn rest_finishing_cuts_only_where_the_stock_still_stands_above_the_target() {
     // First finish only the shallow cap of the dome (contact angle up to

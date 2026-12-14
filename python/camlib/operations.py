@@ -335,10 +335,17 @@ class Scallop:
     # (None or True, #613); False keeps every pass whole.
     omit_empty_cuts: bool | None = field(default=None, kw_only=True)
 
+    # Climb (None or 'climb') or 'conventional' milling with a clockwise spindle: each pass keeps the stock still to
+    # cut, the side further from the boundary, on the cutter's right (climb) or left (#618).
+    cutting_sense: str | None = field(default=None, kw_only=True)
+
     def to_dict(self):
+        _check_sense(self.cutting_sense)
         kind = "scallop_intrinsic" if self.intrinsic_spacing else "scallop"
         result = _pattern_dict(self, kind, ("intrinsic_spacing",))
         result["pattern"].pop("intrinsic_spacing")
+        if result["cutting_sense"] is None:
+            result.pop("cutting_sense")
         return result
 
 

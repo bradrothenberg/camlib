@@ -11,6 +11,14 @@
 //! certified like any other finishing pass.
 //! The opt-in field measures the boundary distance on the triangulated
 //! ball-centre samples. It keeps the same contour interpolation and lifting.
+//!
+//! Direction (#618): the passes work inward, so the side of a pass further
+//! from the boundary is the stock still to cut. Climb milling with a
+//! clockwise (M3) spindle keeps the material on the cutter's right, as every
+//! other climb pass in camlib (cutter compensation left, G41); conventional
+//! keeps it on the left. Each pass is oriented from the distance field
+//! itself, on both sides of its longest chord, so a loop round a peak and an
+//! open pass are turned alike.
 use crate::{
     stock::CancelSignal,
     surface::{PreparedSurface, SurfaceWork},
@@ -31,7 +39,8 @@ impl Ord for Node {
     }
 }
 
-/// Scallop passes (XY polylines), outermost first.
+/// Scallop passes (XY polylines), outermost first, each run climb (or
+/// conventional with `conventional`) with a clockwise spindle.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn passes(
     surface: &PreparedSurface,
@@ -41,6 +50,7 @@ pub(crate) fn passes(
     stepover: f64,
     radius: f64,
     intrinsic: bool,
+    conventional: bool,
     work: &mut SurfaceWork,
     cancel: &impl CancelSignal,
 ) -> Result<Vec<Vec<[f64; 2]>>, String> {
@@ -102,7 +112,82 @@ pub(crate) fn passes(
         }
         out.extend(super::pencil::link(&crossings, nx, ny));
     }
+    let field = Field {
+        dist: &dist,
+        nx,
+        ny,
+        lo,
+        hi,
+    };
+    for pass in &mut out {
+        orient(pass, &field, spacing, conventional);
+    }
     Ok(out)
+}
+
+/// The boundary distance on the sample grid, read between samples.
+struct Field<'a> {
+    dist: &'a [f64],
+    nx: usize,
+    ny: usize,
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl Field<'_> {
+    /// Bilinear between the four samples round `p` (clamped to the grid).
+    fn at(&self, p: [f64; 2]) -> f64 {
+        let cell = |v: f64, lo: f64, hi: f64, n: usize| {
+            let t = ((v - lo) / (hi - lo) * (n - 1) as f64).clamp(0., (n - 1) as f64);
+            let i = (t.floor() as usize).min(n.saturating_sub(2));
+            (i, t - i as f64)
+        };
+        let (i, u) = cell(p[0], self.lo[0], self.hi[0], self.nx);
+        let (j, v) = cell(p[1], self.lo[1], self.hi[1], self.ny);
+        let d = |a: usize, b: usize| self.dist[b.min(self.ny - 1) * self.nx + a.min(self.nx - 1)];
+        let bottom = d(i, j) * (1. - u) + d(i + 1, j) * u;
+        let top = d(i, j + 1) * (1. - u) + d(i + 1, j + 1) * u;
+        bottom * (1. - v) + top * v
+    }
+}
+
+/// Turns `pass` so the side further from the boundary (the stock still to
+/// cut) is on its right for climb, on its left for conventional. Read one
+/// sample step either side of the middle of its longest chord: the passes
+/// are a stepover apart, at least four steps, so neither probe reaches the
+/// next pass. A pass the field cannot tell (equal both sides) is left as
+/// traced.
+fn orient(pass: &mut [[f64; 2]], field: &Field, spacing: f64, conventional: bool) {
+    let Some((a, b)) = pass
+        .windows(2)
+        .map(|w| (w[0], w[1]))
+        .max_by(|x, y| chord(x).total_cmp(&chord(y)))
+    else {
+        return;
+    };
+    let length = chord(&(a, b));
+    if length <= 0. {
+        return;
+    }
+    let middle = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
+    // The right-hand normal of the chord's direction.
+    let right = [
+        (b[1] - a[1]) / length * spacing,
+        -(b[0] - a[0]) / length * spacing,
+    ];
+    let on_right = field.at([middle[0] + right[0], middle[1] + right[1]]);
+    let on_left = field.at([middle[0] - right[0], middle[1] - right[1]]);
+    if on_right == on_left {
+        return;
+    }
+    // Climb: the uncut (further) side on the right.
+    if (on_right < on_left) != conventional {
+        pass.reverse();
+    }
+}
+
+fn chord((a, b): &([f64; 2], [f64; 2])) -> f64 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
 fn on_boundary(i: usize, j: usize, nx: usize, ny: usize) -> bool {

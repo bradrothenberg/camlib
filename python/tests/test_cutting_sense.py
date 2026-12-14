@@ -9,7 +9,16 @@ import math
 import unittest
 from dataclasses import replace
 
-from camlib.operations import AdaptiveClearing, Facing, OffsetClearing, Pocket, RasterClearing, Roughing, Waterline
+from camlib.operations import (
+    AdaptiveClearing,
+    Facing,
+    OffsetClearing,
+    Pocket,
+    RasterClearing,
+    Roughing,
+    Scallop,
+    Waterline,
+)
 from camlib.simulation import OperationUpdate, Simulation, StockSpec
 from camlib.tools import BallEndMill, EndMill, HolderSection, ToolAssembly
 
@@ -261,6 +270,26 @@ class PocketCuttingSense(unittest.TestCase):
         self.assertNotIn('cutting_sense', self.pocket(cutting_sense='conventional').to_dict())
         with self.assertRaisesRegex(ValueError, 'state one'):
             self.pocket(boundary_clockwise=True, cutting_sense='climb').to_dict()
+
+
+class ScallopCuttingSense(unittest.TestCase):
+    """Scallop's passes climb by default (the engine orients each from its distance field; tests/patterns.rs measures
+    the cut direction round a dome); the sense is sent only when stated."""
+
+    def scallop(self, **parameters):
+        # Only the serialized direction is checked: the surface is not read.
+        return Scallop('sc', tool(), {}, 0, 0.5, 12, **CUTTING, **parameters)
+
+    def test_cutting_sense_is_sent_when_stated(self):
+        self.assertNotIn('cutting_sense', self.scallop().to_dict())
+        self.assertEqual(self.scallop(cutting_sense='climb').to_dict()['cutting_sense'], 'climb')
+        self.assertEqual(self.scallop(cutting_sense='conventional').to_dict()['cutting_sense'], 'conventional')
+        self.assertEqual(
+            self.scallop(cutting_sense='conventional', intrinsic_spacing=True).to_dict()['pattern'],
+            {'kind': 'scallop_intrinsic'},
+        )
+        with self.assertRaisesRegex(ValueError, "cutting_sense must be 'climb' or 'conventional'"):
+            self.scallop(cutting_sense='down').to_dict()
 
 
 if __name__ == '__main__':

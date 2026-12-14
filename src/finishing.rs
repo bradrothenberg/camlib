@@ -332,6 +332,12 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// `empty_cut_mm`; false keeps every pass whole. See `air_runs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omit_empty_cuts: Option<bool>,
+    /// Scallop: climb (None or `climb`) or conventional milling with a
+    /// clockwise spindle, the stock still to cut on the cutter's right or
+    /// left (#618). Other patterns refuse it: the raster's direction is
+    /// `reverse` with `one_way`, the others have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutting_sense: Option<crate::adaptive::CuttingSense>,
 }
 fn default_axis() -> TraverseAxis {
     TraverseAxis::X
@@ -748,6 +754,7 @@ impl<G> ParallelOperation<G> {
             limits: self.limits,
             entry: self.entry,
             omit_empty_cuts: self.omit_empty_cuts,
+            cutting_sense: self.cutting_sense,
             id: self.id,
             tool: self.tool,
             surface: f(self.surface)?,
@@ -1242,6 +1249,22 @@ impl ParallelPlan {
                     ),
                 ),
                 (
+                    op.cutting_sense.is_none()
+                        || matches!(
+                            op.pattern,
+                            FinishPattern::Scallop | FinishPattern::ScallopIntrinsic
+                        ),
+                    format!(
+                        "cutting_sense applies to the scallop pattern only; the {} pattern's direction is {}",
+                        op.pattern.name(),
+                        if op.pattern.is_raster() {
+                            "reverse with one_way"
+                        } else {
+                            "its own"
+                        }
+                    ),
+                ),
+                (
                     op.entry_air_gap_mm >= guard,
                     format!("entry_air_gap_mm {} must be positive", op.entry_air_gap_mm),
                 ),
@@ -1409,6 +1432,7 @@ impl ParallelPlan {
                 op.stepover_mm,
                 inflated,
                 matches!(op.pattern, FinishPattern::ScallopIntrinsic),
+                op.cutting_sense == Some(crate::adaptive::CuttingSense::Conventional),
                 &mut slope_work,
                 cancel,
             )?;

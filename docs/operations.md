@@ -2271,6 +2271,13 @@ distance is computed over the ball-center surface on a sample grid (8
 neighbours, so within about 8% of the true surface distance); each offset is
 cut as a pass with every chord lifted and checked like `Parallel`.
 
+Direction: the passes work inward, so the side of each pass further from the
+boundary is the stock still to cut. `cutting_sense` is `"climb"` (the default)
+or `"conventional"` with a clockwise spindle: that stock on the cutter's right
+or on its left, on every pass (round a dome, climb runs clockwise seen from
+above). Each pass is turned from the distance field on both sides of it; before
+#618 a pass ran whichever way its contour was traced.
+
 Set `intrinsic_spacing=True` to use the geodesic boundary distance on the
 triangulated ball-centre samples. In Rust, select `FinishPattern::ScallopIntrinsic`.
 The existing grid contour interpolation and cutter-path checks still apply.
