@@ -1932,6 +1932,8 @@ fn radial_width_is_an_upper_limit_and_can_use_a_stricter_native_angle() {
 struct ScheduledRun {
     report: serde_json::Value,
     motions: Vec<camlib::motion::Motion>,
+    /// Stock cells each motion's sweep changed, in order.
+    changed: Vec<usize>,
     stock: Stock,
     nominal: f64,
 }
@@ -1949,6 +1951,7 @@ fn scheduled_run(m: &StreamManifest) -> ScheduledRun {
     let tool = m.tools[0].prepare().unwrap();
     let mut stock = Stock::new(m.stock.height().unwrap().clone()).unwrap();
     let (mut motions, mut nominal, mut position) = (vec![], 0., m.initial_position_mm);
+    let mut changed = vec![];
     while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
         assert_eq!(motion.id, motions.len() as u64 + 1);
         assert_eq!(motion.curve.start(), position);
@@ -1994,6 +1997,7 @@ fn scheduled_run(m: &StreamManifest) -> ScheduledRun {
         let d = stock
             .preview_sweep(&tool, &motion, 1., m.sweep, &cancel)
             .unwrap();
+        changed.push(d.changes().len());
         stock.apply_delta(&d).unwrap();
         motions.push(motion);
     }
@@ -2001,15 +2005,18 @@ fn scheduled_run(m: &StreamManifest) -> ScheduledRun {
     ScheduledRun {
         report: serde_json::to_value(plan.report()).unwrap(),
         motions,
+        changed,
         stock,
         nominal,
     }
 }
 #[test]
 fn raster_exterior_links_change_only_the_feed_and_keep_committed_stock() {
-    // A link is fed faster only when the whole assembly is clear of the stock. Since #609 the region reaches only
-    // 2 (r + h) past the stock (h the stock-edge helix, r / 2 here), putting row ends and their links r + 2h = 2 mm
-    // out: wholly clear for an assembly no wider than the cutter (radius 1), as here.
+    // A link is fed faster only where it cuts nothing: outside the stock's box with the whole assembly clear of it,
+    // or (#643) inside the stock where the committed stock proves the cutter's footprint clear. Since #609 the region
+    // reaches only 2 (r + h) past the stock (h the stock-edge helix, r / 2 here), putting row ends and their links
+    // r + 2h = 2 mm out: wholly clear for an assembly no wider than the cutter (radius 1), as here. A link inside the
+    // stock is checked independently of the planner's proof: its sweep changes no stock cell.
     let mut base = fixture(false);
     base.tools[0].holders[0].radius_min_mm = 1.;
     base.tools[0].holders[0].radius_max_mm = 1.;
@@ -2023,9 +2030,9 @@ fn raster_exterior_links_change_only_the_feed_and_keep_committed_stock() {
     let new = scheduled_run(&auto);
     assert_eq!(new.motions.len(), old.motions.len());
     assert_eq!(new.stock.cells(), old.stock.cells());
-    let mut changed = 0;
+    let (mut exterior, mut cleared) = (0, 0);
     let spec = base.stock.height().unwrap();
-    for (a, b) in old.motions.iter().zip(&new.motions) {
+    for ((a, b), cells) in old.motions.iter().zip(&new.motions).zip(&new.changed) {
         let mut restored = b.clone();
         restored.feed_mm_min = a.feed_mm_min;
         assert_eq!(
@@ -2039,18 +2046,27 @@ fn raster_exterior_links_change_only_the_feed_and_keep_committed_stock() {
         assert_eq!(b.feed_mm_min, Some(1800.));
         let range = bounds(&b.curve, 0., 1.);
         assert_eq!(b.curve.start()[2], b.curve.end()[2]);
-        assert!((0..2).any(|axis| range[1][axis] + assembly_radius < spec.min_mm[axis]
-            || range[0][axis] - assembly_radius > spec.max_mm[axis]));
-        changed += 1;
+        if (0..2).any(|axis| {
+            range[1][axis] + assembly_radius < spec.min_mm[axis]
+                || range[0][axis] - assembly_radius > spec.max_mm[axis]
+        }) {
+            exterior += 1;
+        } else {
+            assert_eq!(*cells, 0, "a link fed fast inside the stock cut stock");
+            cleared += 1;
+        }
     }
-    assert!(changed > 0 && new.nominal < old.nominal);
-    let reported: u64 = new.report["layers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|layer| layer["clearing"]["exterior_links"].as_u64().unwrap())
-        .sum();
-    assert_eq!(reported, changed);
+    assert!(exterior > 0 && new.nominal < old.nominal);
+    let reported = |key: &str| -> u64 {
+        new.report["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|layer| layer["clearing"][key].as_u64().unwrap())
+            .sum()
+    };
+    assert_eq!(reported("exterior_links"), exterior);
+    assert_eq!(reported("cleared_links"), cleared);
 }
 
 fn set_routing(m: &mut StreamManifest) {
