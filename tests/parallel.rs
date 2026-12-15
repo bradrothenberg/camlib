@@ -1220,14 +1220,24 @@ fn containment_holds_the_cutter_the_centre_or_the_contact_point() {
             x - offset
         }
     };
+    // Runs inside the band start under the stock: entered by a declared ramp, at the plunge feed. The containment is
+    // read from the moves at the cutting feed.
+    let ramp: camlib::pocket::PocketEntry = serde_json::from_value(serde_json::json!({
+        "kind": "ramp",
+        "angle_rad": 10f64.to_radians(),
+        "min_length_mm": 1.0
+    }))
+    .unwrap();
     let centres = |by: Option<ContainBy>| {
         let mut op = operation(&m);
         op.limits = Some(Limits { contain: Some(band.clone()), avoid: vec![] });
         op.contain_by = by;
+        op.entry = Some(ramp.clone());
+        let feed = op.feed_mm_min;
         let (motions, _, _) = run_rows(&m, op);
         let xs: Vec<f64> = motions
             .iter()
-            .filter(|(motion, _)| motion.kind == MoveKind::Cut)
+            .filter(|(motion, _)| motion.kind == MoveKind::Cut && motion.feed_mm_min == Some(feed))
             .flat_map(|(motion, _)| [motion.curve.start()[0], motion.curve.end()[0]])
             .collect();
         assert!(!xs.is_empty());
