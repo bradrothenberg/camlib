@@ -17,6 +17,99 @@ pub use patterns::{FinishPattern, GeodesicSeed};
 /// One XY polyline of a scan pattern.
 type Pass = Vec<[f64; 2]>;
 
+/// The pass angle (#618) in radians within (0, pi), for a raster whose rows
+/// run along neither axis. A multiple of 90 degrees sets `axis` instead (and
+/// clears the angle), so those rasters plan exactly as before.
+fn pass_angle<G>(op: &mut ParallelOperation<G>) -> Result<Option<f64>, String> {
+    let Some(degrees) = op.pass_angle_deg else {
+        return Ok(None);
+    };
+    if !degrees.is_finite() {
+        return Err(format!("pass_angle_deg {degrees} must be finite"));
+    }
+    if !op.pattern.is_raster() {
+        return Err(format!(
+            "pass_angle_deg applies to the raster pattern only; the {} pattern has its own direction",
+            op.pattern.name()
+        ));
+    }
+    let a = degrees.rem_euclid(180.);
+    let along = if a == 0. {
+        Some(TraverseAxis::X)
+    } else if a == 90. {
+        Some(TraverseAxis::Y)
+    } else {
+        None
+    };
+    if op.axis != TraverseAxis::X && Some(op.axis) != along {
+        return Err(format!(
+            "pass_angle_deg {degrees} and axis {:?} disagree: give the pass angle alone",
+            op.axis
+        ));
+    }
+    Ok(match along {
+        Some(axis) => {
+            op.axis = axis;
+            op.pass_angle_deg = None;
+            None
+        }
+        None => Some(a.to_radians()),
+    })
+}
+
+/// Where the line `c * normal + t * u` crosses the stock grown by `radius`
+/// (a rectangle with rounded corners): its `t` range, or None if it misses.
+/// The shape is convex, so the range is the hull of its pieces' ranges.
+fn rounded_chord(
+    spec: &StockSpec,
+    radius: f64,
+    u: [f64; 2],
+    normal: [f64; 2],
+    c: f64,
+) -> Option<(f64, f64)> {
+    let origin = [c * normal[0], c * normal[1]];
+    let (x0, y0, x1, y1) = (
+        spec.min_mm[0],
+        spec.min_mm[1],
+        spec.max_mm[0],
+        spec.max_mm[1],
+    );
+    // A box's range along the line (slab clipping).
+    let slab = |lo: [f64; 2], hi: [f64; 2]| {
+        let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+        for k in 0..2 {
+            if u[k].abs() < 1e-15 {
+                if origin[k] < lo[k] || origin[k] > hi[k] {
+                    return None;
+                }
+            } else {
+                let (a, b) = ((lo[k] - origin[k]) / u[k], (hi[k] - origin[k]) / u[k]);
+                t0 = t0.max(a.min(b));
+                t1 = t1.min(a.max(b));
+            }
+        }
+        (t0 <= t1).then_some((t0, t1))
+    };
+    // A corner disk's range: |origin + t u - k| <= radius (u is a unit vector).
+    let disk = |k: [f64; 2]| {
+        let d = [origin[0] - k[0], origin[1] - k[1]];
+        let b = d[0] * u[0] + d[1] * u[1];
+        let q = b * b - (d[0] * d[0] + d[1] * d[1] - radius * radius);
+        (q >= 0.).then(|| (-b - q.sqrt(), -b + q.sqrt()))
+    };
+    [
+        slab([x0 - radius, y0], [x1 + radius, y1]),
+        slab([x0, y0 - radius], [x1, y1 + radius]),
+        disk([x0, y0]),
+        disk([x1, y0]),
+        disk([x0, y1]),
+        disk([x1, y1]),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
 fn raster_coordinate(
     spec: &StockSpec,
     radius: f64,
@@ -35,7 +128,7 @@ fn raster_coordinate(
 #[allow(clippy::too_many_arguments)]
 fn slope_raster_coordinates(
     mesh: &SurfaceMesh,
-    cross: usize,
+    normal: [f64; 2],
     start: f64,
     end: f64,
     step: f64,
@@ -57,14 +150,15 @@ fn slope_raster_coordinates(
         if nz == 0. {
             continue; // A vertical facet spans no area in plan.
         }
-        let nc = if cross == 0 {
-            u[1] * v[2] - u[2] * v[1]
-        } else {
-            u[2] * v[0] - u[0] * v[2]
-        };
+        // The facet normal's component across the rows (along `normal`),
+        // and the facet's extent that way. Along an axis, `normal` is a unit
+        // axis and these are exactly that axis's component and coordinates.
+        let nc = (u[1] * v[2] - u[2] * v[1]) * normal[0] + (u[2] * v[0] - u[0] * v[2]) * normal[1];
+        let across = |p: Vec3| p[0] * normal[0] + p[1] * normal[1];
+        let (ca, cb, cc) = (across(a), across(b), across(c));
         spans.push((
-            a[cross].min(b[cross]).min(c[cross]),
-            a[cross].max(b[cross]).max(c[cross]),
+            ca.min(cb).min(cc),
+            ca.max(cb).max(cc),
             nz / metallic::hypot(nz, nc),
         ));
     }
@@ -132,7 +226,7 @@ mod spacing_tests {
         };
         let rows = slope_raster_coordinates(
             &mesh,
-            1,
+            [0., 1.],
             0.,
             1.,
             1.,
@@ -160,14 +254,14 @@ mod spacing_tests {
             surface_error_mm: 0.,
             source: serde_json::Value::Null,
         };
-        let rows = slope_raster_coordinates(&mesh, 1, 0., 20., 1., 1., 1e-5, &cancel).unwrap();
+        let rows = slope_raster_coordinates(&mesh, [0., 1.], 0., 20., 1., 1., 1e-5, &cancel).unwrap();
         assert_eq!(&rows[..2], &[0., 1.]);
         assert_eq!(rows.last(), Some(&20.));
         let narrow = 1. / 2f64.sqrt();
         for pair in rows.windows(2).filter(|pair| pair[0] >= 8.) {
             assert!(pair[1] - pair[0] <= narrow + 1e-12, "{pair:?}");
         }
-        let along = slope_raster_coordinates(&mesh, 0, 0., 2., 1., 1., 1e-5, &cancel).unwrap();
+        let along = slope_raster_coordinates(&mesh, [1., 0.], 0., 2., 1., 1., 1e-5, &cancel).unwrap();
         assert_eq!(along, vec![0., 1., 2.]);
     }
 }
@@ -264,6 +358,13 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// Raster row direction.
     #[serde(default = "default_axis")]
     pub axis: TraverseAxis,
+    /// Raster pass angle (#618), degrees from +X; overrides `axis`. 0 and
+    /// 180 are `axis` x, 90 and 270 `axis` y, exactly. Any other angle runs
+    /// the rows along it (taken in 0..180) and steps them toward the angle
+    /// plus 90 degrees, so one-way rows cut conventional and reversed rows
+    /// climb (clockwise spindle). Raster only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_angle_deg: Option<f64>,
     /// Raster: start the first row from the high end. Others require false.
     #[serde(default)]
     pub reverse: bool,
@@ -756,6 +857,7 @@ impl<G> ParallelOperation<G> {
             fit_arcs: self.fit_arcs,
             clearance_z_mm: self.clearance_z_mm,
             axis: self.axis,
+            pass_angle_deg: self.pass_angle_deg,
             reverse: self.reverse,
             one_way: self.one_way,
             slope_aware_stepover: self.slope_aware_stepover,
@@ -793,6 +895,9 @@ pub struct ParallelReport {
     pub triangles: usize,
     pub rows: usize,
     pub row_pitch_mm: f64,
+    /// The raster's pass angle, when it is not along X or Y (#618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_angle_deg: Option<f64>,
     #[serde(skip_serializing_if = "is_false")]
     pub slope_aware_stepover: bool,
     pub rows_completed: usize,
@@ -1082,7 +1187,7 @@ impl ParallelPlan {
     /// move against the committed stock (`move_depth`), not here.
     #[allow(clippy::too_many_arguments)]
     fn prepare_inner_depth(
-        op: ParallelOperation,
+        mut op: ParallelOperation,
         tool: &ToolAssembly,
         spec: &StockSpec,
         stock: Option<&Stock>,
@@ -1094,6 +1199,7 @@ impl ParallelPlan {
         if cancel.is_cancelled() {
             return Err("parallel planning cancelled".into());
         }
+        let angle = pass_angle(&mut op)?;
         spec.grid()?;
         let prepared = tool.prepare()?;
         let cutter = prepared.cutter().definition();
@@ -1323,9 +1429,36 @@ impl ParallelPlan {
         let (mut passes, spoke_pitch) = Self::passes(&op, spec, radius)?;
         let axis = if op.axis == TraverseAxis::X { 0 } else { 1 };
         let cross = 1 - axis;
+        // The direction the rows step in, and the rounded rectangle's extent
+        // along it: rows along an axis step along the other one.
+        let (normal, cross_low, cross_high) = match angle {
+            None => {
+                let mut n = [0.; 2];
+                n[cross] = 1.;
+                (n, spec.min_mm[cross] - radius, spec.max_mm[cross] + radius)
+            }
+            Some(a) => {
+                let n = [-a.sin(), a.cos()];
+                let corners = [
+                    [spec.min_mm[0], spec.min_mm[1]],
+                    [spec.max_mm[0], spec.min_mm[1]],
+                    [spec.min_mm[0], spec.max_mm[1]],
+                    [spec.max_mm[0], spec.max_mm[1]],
+                ];
+                let along = corners.map(|k| k[0] * n[0] + k[1] * n[1]);
+                (
+                    n,
+                    along.iter().copied().fold(f64::INFINITY, f64::min) - radius,
+                    along.iter().copied().fold(f64::NEG_INFINITY, f64::max) + radius,
+                )
+            }
+        };
         // Scan the rounded rectangle expanded by the actual ball radius so
         // sloped edge contacts can lie outside the model's XY footprint.
-        let span = spec.max_mm[cross] - spec.min_mm[cross] + 2. * radius;
+        let span = match angle {
+            None => spec.max_mm[cross] - spec.min_mm[cross] + 2. * radius,
+            Some(_) => cross_high - cross_low,
+        };
         let inflated = radius + op.stock_to_leave_mm + mesh.surface_error_mm + op.safety_margin_mm;
         let raster_coordinates = if op.slope_aware_stepover {
             if !op.pattern.is_raster() || !matches!(cutter.shape, CutterShape::Ball) {
@@ -1333,9 +1466,9 @@ impl ParallelPlan {
             }
             slope_raster_coordinates(
                 mesh,
-                cross,
-                spec.min_mm[cross] - radius,
-                spec.max_mm[cross] + radius,
+                normal,
+                cross_low,
+                cross_high,
                 op.stepover_mm,
                 inflated,
                 guard,
@@ -1367,6 +1500,38 @@ impl ParallelPlan {
             | FinishPattern::ScallopIntrinsic
             | FinishPattern::Geodesic { .. } => (passes.len(), op.stepover_mm),
         };
+        if let Some(a) = angle {
+            // Rows at the pass angle: each line's chord across the rounded
+            // rectangle (the stock grown by the ball radius, as the axis
+            // rows' extent), cut as a pattern pass and entered as those are.
+            let u = [a.cos(), a.sin()];
+            for row in 0..rows {
+                let c = raster_coordinates
+                    .get(row)
+                    .copied()
+                    .unwrap_or(if row + 1 == rows {
+                        cross_high
+                    } else {
+                        cross_low + row as f64 * pitch
+                    });
+                let Some((t0, t1)) = rounded_chord(spec, radius, u, normal, c) else {
+                    continue;
+                };
+                // A row touching only a corner's rounding cuts nothing.
+                if t1 - t0 <= guard {
+                    continue;
+                }
+                let at = |t: f64| [c * normal[0] + t * u[0], c * normal[1] + t * u[1]];
+                passes.push(if op.row_reversed(passes.len()) {
+                    vec![at(t1), at(t0)]
+                } else {
+                    vec![at(t0), at(t1)]
+                });
+            }
+            if passes.is_empty() {
+                return Err("parallel finishing needs at least one row".into());
+            }
+        }
         let mut slope_work = SurfaceWork::default();
         let corner = match cutter.shape {
             CutterShape::Flat => Some(0.),
@@ -1551,7 +1716,7 @@ impl ParallelPlan {
                 t.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max) + air_raise > air_top
             });
         let limited = limits.is_some() || rest.is_some() || region_limits.is_some();
-        let raster_passes = op.pattern.is_raster() && (limited || omit_air);
+        let raster_passes = op.pattern.is_raster() && angle.is_none() && (limited || omit_air);
         if raster_passes {
             passes = (0..rows)
                 .map(|row| {
@@ -1676,6 +1841,7 @@ impl ParallelPlan {
             triangles: mesh.triangles.len(),
             rows,
             row_pitch_mm: pitch,
+            pass_angle_deg: angle.map(f64::to_degrees),
             slope_aware_stepover: op.slope_aware_stepover,
             rows_completed: 0,
             cut_segments: 0,

@@ -265,3 +265,25 @@ class PocketCuttingSense(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ParallelPassAngle(unittest.TestCase):
+    """#618: the raster's pass angle reaches the engine only when given, and cutting_sense follows the side the rows
+    step to: toward +Y along X (and at any angle off the axes, to the rows' left), toward +X along Y."""
+
+    def parallel(self, **parameters):
+        from camlib.operations import Parallel
+
+        return Parallel('par', tool(), {'triangles': []}, 0, 0.5, 12, **CUTTING, **parameters)
+
+    def test_pass_angle_is_sent_when_given(self):
+        self.assertNotIn('pass_angle_deg', self.parallel().to_dict())
+        self.assertEqual(self.parallel(pass_angle_deg=30).to_dict()['pass_angle_deg'], 30)
+
+    def test_cutting_sense_follows_the_rows_side_at_an_angle(self):
+        for angle, climb_reverse in ((None, True), (0, True), (30, True), (210, True), (90, False), (-90, False)):
+            with self.subTest(angle=angle):
+                climb = self.parallel(one_way=True, cutting_sense='climb', pass_angle_deg=angle).to_dict()
+                conventional = self.parallel(one_way=True, cutting_sense='conventional', pass_angle_deg=angle)
+                self.assertEqual(climb['reverse'], climb_reverse)
+                self.assertEqual(conventional.to_dict()['reverse'], not climb_reverse)

@@ -1933,6 +1933,19 @@ climb milling and on the left conventional: `axis="x"` cuts conventional and
 cuts uphill or downhill; that depends on the surface, not on this option.)
 The report has `one_way: true` when it is set.
 
+`pass_angle_deg` (#618) sets the raster's pass angle in degrees from +X, in
+place of `axis`. 0 and 180 are `axis="x"`, and 90 and 270 are `axis="y"`,
+planned exactly as those. Any other angle runs the rows along it, taken in
+0..180, and steps them toward the angle plus 90 degrees, to the rows' left.
+One-way rows then cut conventional and reversed rows climb, as along X, and
+`cutting_sense` sets `reverse` to match. Each row is its line's chord across
+the stock grown by the ball radius, the same extent the axis rows have. A row
+that only touches a corner's rounding is left out. The rows are cut and entered
+as the other patterns' passes are, and `slope_aware_stepover` spaces them by
+the slope across them. The angle applies to the raster pattern only, and an
+`axis="y"` that disagrees with it is refused. The report gives
+`pass_angle_deg` for an angle along neither axis.
+
 Stretches of a pass that cut nothing are left out (`omit_empty_cuts`, on by
 default for Parallel and every pattern; `False` keeps every pass whole). A
 3-axis cutter's tip can never be lower than the part's highest facet over its

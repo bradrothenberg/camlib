@@ -157,12 +157,17 @@ class Parallel:
     # Stretches where the cutter is proven above the original stock top cut nothing and are left out
     # (None or True, #613); False keeps every pass whole.
     omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+    # Raster pass angle in degrees from +X (#618), in place of axis: 0/180 is axis 'x' and 90/270 axis 'y',
+    # exactly; any other angle runs the rows along it and steps them toward the angle plus 90 degrees.
+    pass_angle_deg: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         result["reverse"] = _rows_reverse(
-            result.pop("cutting_sense"), self.axis, self.one_way, self.reverse, "one_way=True"
+            result.pop("cutting_sense"), self.axis, self.one_way, self.reverse, "one_way=True", self.pass_angle_deg
         )
+        if result["pass_angle_deg"] is None:
+            result.pop("pass_angle_deg")
         _entry_dict(result)
         result.update(
             kind="parallel",
@@ -1151,18 +1156,23 @@ def _check_sense(cutting_sense):
         raise ValueError("cutting_sense must be 'climb' or 'conventional'")
 
 
-def _rows_reverse(cutting_sense, axis, one_way, reverse, needs):
+def _rows_reverse(cutting_sense, axis, one_way, reverse, needs, pass_angle_deg=None):
     """Row direction for a climb or conventional cut. Rows step toward the
     high end of the other axis, so with one-way rows the uncut stock lies on
     their +Y side along X (on the left from the low end: conventional with a
     clockwise spindle) and on their +X side along Y (on the right: climb);
-    reverse swaps each (docs/operations.md, Parallel finishing)."""
+    reverse swaps each (docs/operations.md, Parallel finishing). Rows at any
+    other pass angle step toward the angle plus 90 degrees, to their left:
+    conventional, as along X."""
     _check_sense(cutting_sense)
     if cutting_sense is None:
         return reverse
     if not one_way:
         raise ValueError(f"cutting_sense needs {needs}: zigzag rows alternate, cutting both climb and conventional")
-    if axis not in ("x", "y"):
+    if pass_angle_deg is not None and isinstance(pass_angle_deg, (int, float)) and math.isfinite(pass_angle_deg):
+        angle = pass_angle_deg % 180
+        axis = "y" if angle == 90 else "x"
+    elif axis not in ("x", "y"):
         raise ValueError(
             f"cutting_sense needs axis 'x' or 'y' (not {axis!r}): the rows' side of the stock depends on it"
         )

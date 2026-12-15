@@ -1014,3 +1014,120 @@ fn one_way_keeps_its_direction_on_slope_limited_runs_and_is_refused_off_raster()
         "{error}"
     );
 }
+
+/// #618: pass angle. 0 and 180 plan exactly as axis x, 90 and -90 as axis y. At 30 degrees every cut runs along the
+/// angle, read from the motions alone: the rows step toward 120 degrees at most a stepover apart, zigzag rows alternate,
+/// one-way rows keep the first direction. The roof is finished within the cusp and nowhere gouged, read from the swept
+/// stock as in the axis test.
+#[test]
+fn pass_angle_rows_run_along_it_and_finish_the_roof() {
+    let m = fixture();
+    let motions_of = |op: ParallelOperation| run_rows(&m, op).0;
+    for (degrees, axis) in [
+        (0., TraverseAxis::X),
+        (180., TraverseAxis::X),
+        (90., TraverseAxis::Y),
+        (-90., TraverseAxis::Y),
+    ] {
+        let mut angled = operation(&m);
+        angled.pass_angle_deg = Some(degrees);
+        let mut plain = operation(&m);
+        plain.axis = axis;
+        let (a, b) = (motions_of(angled), motions_of(plain));
+        assert_eq!(a.len(), b.len(), "{degrees} degrees");
+        for ((p, _), (q, _)) in a.iter().zip(&b) {
+            assert_eq!((p.kind, p.curve.start(), p.curve.end()), (q.kind, q.curve.start(), q.curve.end()));
+        }
+    }
+    let a = 30f64.to_radians();
+    let (u, n) = ([a.cos(), a.sin()], [-a.sin(), a.cos()]);
+    for one_way in [false, true] {
+        let mut op = operation(&m);
+        op.pass_angle_deg = Some(30.);
+        op.one_way = one_way;
+        let stepover = op.stepover_mm;
+        let spec = m.stock.height().unwrap().clone();
+        let cancel = AtomicBool::new(false);
+        let plan = ParallelPlan::prepare(op.clone(), &m.tools[0], &spec, m.initial_position_mm, 1, &cancel).unwrap();
+        assert_eq!(plan.report().pass_angle_deg.map(|d| (d - 30.).abs() < 1e-9), Some(true));
+        let (motions, stock, rows) = run_rows(&m, op);
+        // Per row, in cutting order: where it lies across the rows, and which way its cuts run along the angle.
+        let mut seen: Vec<(f64, f64)> = vec![];
+        let mut curves = vec![];
+        for (motion, _) in &motions {
+            curves.push(motion.curve.clone());
+            if !matches!(motion.kind, MoveKind::Cut | MoveKind::Lead) {
+                continue;
+            }
+            let (p, q) = (motion.curve.start(), motion.curve.end());
+            let d = [q[0] - p[0], q[1] - p[1]];
+            if d[0].hypot(d[1]) < 1e-9 {
+                continue;
+            }
+            assert!((d[0] * n[0] + d[1] * n[1]).abs() < 1e-7, "a cut leaves its row: {motion:?}");
+            let c = p[0] * n[0] + p[1] * n[1];
+            let sign = (d[0] * u[0] + d[1] * u[1]).signum();
+            match seen.last() {
+                Some(&(c0, s)) if (c0 - c).abs() < 1e-6 => assert_eq!(s, sign, "a row turns back"),
+                _ => seen.push((c, sign)),
+            }
+        }
+        assert_eq!(seen.len(), rows);
+        assert!(rows > 3);
+        for w in seen.windows(2) {
+            assert!(w[1].0 > w[0].0, "rows step toward 120 degrees: {seen:?}");
+            assert!(w[1].0 - w[0].0 <= stepover + 1e-9, "rows {} apart, stepover {stepover}", w[1].0 - w[0].0);
+            assert_eq!(w[0].1 == w[1].1, one_way, "{seen:?}");
+        }
+        assert_eq!(seen[0].1, 1.);
+        // The roof (z = 4 + min(x, 24 - x) / 3), from the swept stock: no cell gouged, every cell inside the stock's
+        // grown outline finished within the cusp, as the axis test requires.
+        for (i, h) in stock.cells().iter().enumerate() {
+            let q = stock.cell_center(i).unwrap();
+            let dx = stock.cell_widths_mm()[0] / 2.;
+            let roof = |x: f64| 4. + x.min(24. - x) / 3.;
+            let low = roof(q[0] - dx).min(roof(q[0] + dx));
+            let high = if (q[0] - 12.).abs() <= dx { 8. } else { roof(q[0] - dx).max(roof(q[0] + dx)) };
+            let actual = curves.iter().map(|c| swept_height(c, q)).fold(10f64, f64::min);
+            assert!(actual >= roof(q[0]) - 1e-7, "gouge at {q:?}: {actual}");
+            assert!(h.upper_mm >= low, "stock interval proves gouge {q:?}");
+            assert!(h.upper_mm <= high + 0.15, "unfinished at 30 degrees {q:?}: {h:?}, target {high}");
+        }
+    }
+}
+
+#[test]
+fn pass_angle_is_refused_off_the_raster_and_against_axis_y() {
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let spec = m.stock.height().unwrap();
+    let refused = |op: ParallelOperation| {
+        ParallelPlan::prepare(op, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap()
+    };
+    let mut op = operation(&m);
+    op.pass_angle_deg = Some(30.);
+    op.axis = TraverseAxis::Y;
+    let error = refused(op);
+    assert!(error.contains("disagree"), "{error}");
+    let mut op = operation(&m);
+    op.pass_angle_deg = Some(f64::NAN);
+    assert!(refused(op).contains("must be finite"));
+    let mut op = operation(&m);
+    op.pass_angle_deg = Some(30.);
+    op.stepover_mm = 0.;
+    op.pattern = FinishPattern::Radial {
+        center_mm: [12., 12.],
+        angular_step_deg: 30.,
+        inner_radius_mm: 0.,
+        outer_radius_mm: None,
+        start_angle_deg: 0.,
+        alternate: false,
+    };
+    let error = refused(op);
+    assert!(error.contains("raster pattern only"), "{error}");
+    // Axis y with 90 degrees agrees.
+    let mut op = operation(&m);
+    op.pass_angle_deg = Some(90.);
+    op.axis = TraverseAxis::Y;
+    assert!(ParallelPlan::prepare(op, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).is_ok());
+}
