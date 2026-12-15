@@ -330,3 +330,18 @@ class ScallopHeight(unittest.TestCase):
         scallop = Scallop('sc', tool(), {'triangles': []}, 0, 0, 12, **CUTTING)
         self.assertNotIn('scallop_height_mm', scallop.to_dict())
         self.assertEqual(replace(scallop, scallop_height_mm=0.02).to_dict()['scallop_height_mm'], 0.02)
+
+
+class ContainBy(unittest.TestCase):
+    """#618: contain_by reaches the engine only when given, and only as one of its three values."""
+
+    def test_contain_by_is_sent_when_given_and_checked(self):
+        from camlib.operations import Parallel, Scallop
+
+        parallel = Parallel('par', tool(), {'triangles': []}, 0, 0.5, 12, **CUTTING)
+        self.assertNotIn('contain_by', parallel.to_dict())
+        self.assertEqual(replace(parallel, contain_by='contact').to_dict()['contain_by'], 'contact')
+        scallop = Scallop('sc', tool(), {'triangles': []}, 0, 0.5, 12, **CUTTING)
+        self.assertEqual(replace(scallop, contain_by='center').to_dict()['contain_by'], 'center')
+        with self.assertRaisesRegex(ValueError, "contain_by must be"):
+            replace(parallel, contain_by='edge').to_dict()

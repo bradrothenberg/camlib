@@ -412,6 +412,14 @@ impl Contact {
             ],
         }
     }
+    /// The contact point's XY: where the ball at `xy` touches the part, or
+    /// `xy` itself on the machining base.
+    pub fn contact_xy(&self, xy: [f64; 2]) -> [f64; 2] {
+        match self.support {
+            Support::Base => xy,
+            Support::Face { point, .. } | Support::Point(point) => [point[0], point[1]],
+        }
+    }
     pub fn contact_angle(&self, radius: f64) -> f64 {
         match self.support {
             Support::Base => 0.,

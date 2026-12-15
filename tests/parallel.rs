@@ -1182,3 +1182,81 @@ fn scallop_height_sets_the_stepover_that_leaves_it() {
     flat[0].cutter.shape = camlib::tool::CutterShape::Flat;
     assert!(refused(by_height, &flat).contains("ball or bull-nose"));
 }
+
+/// #618: what a containment holds in. The roof (ridge at x = 12, slopes 1:3) is contained to the band 8 <= x <= 16.
+/// From the cut moves alone: the whole 2 mm ball stays inside (centres within 10..14) by default; the tool centre
+/// within 8..16 with `center`; with `contact` the ball's contact point, found from the roof's own geometry (on a 1:3
+/// slope it lies R sin(atan(1/3)) uphill of the centre, at the ridge within that of it), stays inside, while the
+/// centres reach past the band. Refused: contain_by without a containment, and contact for a flat end mill.
+#[test]
+fn containment_holds_the_cutter_the_centre_or_the_contact_point() {
+    use camlib::{
+        finishing::ContainBy,
+        limits::Limits,
+        planar::{Boundary, Component, PlanarRegion},
+    };
+    let m = fixture();
+    let band = PlanarRegion {
+        version: 1,
+        units: "mm".into(),
+        name: "band".into(),
+        boundary_error_mm: 0.,
+        source: serde_json::Value::Null,
+        components: vec![Component {
+            outer: Boundary {
+                vertices: vec![[8., -5., 0.], [16., -5., 0.], [16., 21., 0.], [8., 21., 0.]],
+            },
+            holes: vec![],
+        }],
+    };
+    let radius = m.tools[0].cutter.diameter_mm / 2.;
+    let offset = radius * (1f64 / 3.).atan().sin();
+    let contact_x = |x: f64| {
+        if (x - 12.).abs() <= offset {
+            12.
+        } else if x < 12. {
+            x + offset
+        } else {
+            x - offset
+        }
+    };
+    let centres = |by: Option<ContainBy>| {
+        let mut op = operation(&m);
+        op.limits = Some(Limits { contain: Some(band.clone()), avoid: vec![] });
+        op.contain_by = by;
+        let (motions, _, _) = run_rows(&m, op);
+        let xs: Vec<f64> = motions
+            .iter()
+            .filter(|(motion, _)| motion.kind == MoveKind::Cut)
+            .flat_map(|(motion, _)| [motion.curve.start()[0], motion.curve.end()[0]])
+            .collect();
+        assert!(!xs.is_empty());
+        let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (xs, lo, hi)
+    };
+    let (_, lo, hi) = centres(None);
+    assert!(lo >= 10. - 1e-9 && hi <= 14. + 1e-9, "whole cutter: centres {lo}..{hi}");
+    let (_, lo, hi) = centres(Some(ContainBy::Center));
+    assert!(lo >= 8. - 1e-9 && hi <= 16. + 1e-9, "centre: {lo}..{hi}");
+    assert!(lo < 9. && hi > 15., "centre: the band is used to its edges, {lo}..{hi}");
+    let (xs, lo, hi) = centres(Some(ContainBy::Contact));
+    assert!(lo < 8. && hi > 16., "contact: centres reach past the band, {lo}..{hi}");
+    for x in xs {
+        let c = contact_x(x);
+        assert!((8. - 1e-6..=16. + 1e-6).contains(&c), "contact point at x {c} (centre {x}) outside the band");
+    }
+    let cancel = AtomicBool::new(false);
+    let spec = m.stock.height().unwrap();
+    let mut bare = operation(&m);
+    bare.contain_by = Some(ContainBy::Center);
+    let error = ParallelPlan::prepare(bare, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap();
+    assert!(error.contains("has none"), "{error}");
+    let mut flat = m.tools.clone();
+    flat[0].cutter.shape = camlib::tool::CutterShape::Flat;
+    let mut op = operation(&m);
+    op.limits = Some(Limits { contain: Some(band), avoid: vec![] });
+    op.contain_by = Some(ContainBy::Contact);
+    let error = ParallelPlan::prepare(op, &flat[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap();
+    assert!(error.contains("ball end mill"), "{error}");
+}

@@ -141,6 +141,34 @@ impl PreparedLimits {
         }
         Ok(margin)
     }
+    /// The avoid areas' signed margin for the cutter disk at `xy` with its
+    /// tip at `tip_z`, as `margin` takes it, without the containment.
+    pub(crate) fn avoid_margin(&self, xy: Point, tip_z: f64) -> Result<f64, String> {
+        let mut margin = f64::INFINITY;
+        for (area, top) in &self.avoid {
+            if tip_z >= *top {
+                continue;
+            }
+            let q = area.query(xy)?;
+            let signed = q.signed_clearance_mm.unwrap_or(f64::INFINITY);
+            margin = margin.min(-signed - self.radius - q.uncertainty_mm - self.tolerance);
+        }
+        Ok(margin)
+    }
+    /// The containment's signed margin for the point `xy` itself (no cutter
+    /// radius): positive when it is inside by at least that much. Infinite
+    /// without a containment.
+    pub(crate) fn contain_point_margin(&self, xy: Point) -> Result<f64, String> {
+        let Some(contain) = &self.contain else {
+            return Ok(f64::INFINITY);
+        };
+        let q = contain.query(xy)?;
+        let signed = q.signed_clearance_mm.unwrap_or(f64::NEG_INFINITY);
+        Ok(signed - q.uncertainty_mm - self.tolerance)
+    }
+    pub(crate) fn has_containment(&self) -> bool {
+        self.contain.is_some()
+    }
     pub(crate) fn allows(&self, xy: Point, tip_z: f64) -> Result<bool, String> {
         Ok(self.margin(xy, tip_z, true)? >= 0.)
     }

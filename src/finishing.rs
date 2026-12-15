@@ -460,6 +460,11 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
+    /// What the containment holds in (#618): the whole cutter (the default),
+    /// the tool centre, or the ball's contact point. Avoid areas always keep
+    /// the whole cutter out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contain_by: Option<ContainBy>,
     /// How a pass is entered where live stock stands above its entry: a
     /// ramp down the pass line (`RampEntry`: declared angle, feed and
     /// shortest reversal). None declares that no stock stands above the
@@ -479,6 +484,24 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutting_sense: Option<crate::adaptive::CuttingSense>,
 }
+/// What a surface finishing pass's containment boundary holds in (#618),
+/// as established CAM offers it (Fusion's "Tool containment": tool inside the
+/// boundary, or the tool centre on it; a contact-point boundary for
+/// finishing a selected area of the part).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainBy {
+    /// The whole cutter stays inside (the limits' own rule).
+    #[default]
+    Cutter,
+    /// The tool centre stays inside; the cutter may reach past the boundary
+    /// by its radius.
+    Center,
+    /// The ball's contact point with the part stays inside: the boundary
+    /// selects the finished area of the surface. Ball end mills.
+    Contact,
+}
+
 fn default_axis() -> TraverseAxis {
     TraverseAxis::X
 }
@@ -921,6 +944,7 @@ impl<G> ParallelOperation<G> {
     ) -> Result<ParallelOperation<H>, E> {
         Ok(ParallelOperation {
             limits: self.limits,
+            contain_by: self.contain_by,
             entry: self.entry,
             omit_empty_cuts: self.omit_empty_cuts,
             cutting_sense: self.cutting_sense,
@@ -979,6 +1003,9 @@ pub struct ParallelReport {
     /// The raster's pass angle, when it is not along X or Y (#618).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pass_angle_deg: Option<f64>,
+    /// What the containment held in, when not the whole cutter (#618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contain_by: Option<ContainBy>,
     #[serde(skip_serializing_if = "is_false")]
     pub slope_aware_stepover: bool,
     pub rows_completed: usize,
@@ -1833,6 +1860,16 @@ impl ParallelPlan {
             .filter(|l| !l.is_empty())
             .map(|l| crate::limits::PreparedLimits::new(l, radius, op.tolerance_mm))
             .transpose()?;
+        if let Some(by) = op.contain_by.filter(|b| *b != ContainBy::Cutter) {
+            if !region_limits.as_ref().is_some_and(|l| l.has_containment()) {
+                return Err(format!(
+                    "contain_by {by:?} says what a containment holds in, but this operation has none: give limits with contain=, or leave contain_by out"
+                ));
+            }
+            if by == ContainBy::Contact && !matches!(cutter.shape, CutterShape::Ball) {
+                return Err("contain_by contact needs a ball end mill (its contact point is where it touches the part); use contain_by center".into());
+            }
+        }
         // #613: stretches where the cutter is proven above the original
         // stock top cut nothing. Only facets that can rise above it matter;
         // with none (the usual finish to size) the passes are unchanged.
@@ -1874,6 +1911,25 @@ impl ParallelPlan {
                 radius / 4.
             };
             let guard_angle = 1e-9;
+            // The limits' margin at a sample: avoid areas for the whole
+            // cutter; the containment for the cutter, the tool centre or the
+            // contact point (`contain_by`).
+            let contain_by = op.contain_by.unwrap_or_default();
+            let contained = |l: &crate::limits::PreparedLimits,
+                             p: [f64; 2],
+                             contact: [f64; 2],
+                             tip: f64|
+             -> Result<f64, String> {
+                match contain_by {
+                    ContainBy::Cutter => l.margin(p, tip, true),
+                    ContainBy::Center => {
+                        Ok(l.avoid_margin(p, tip)?.min(l.contain_point_margin(p)?))
+                    }
+                    ContainBy::Contact => Ok(l
+                        .avoid_margin(p, tip)?
+                        .min(l.contain_point_margin(contact)?)),
+                }
+            };
             passes = filter_runs(passes, spacing, |p| {
                 if let Some(f) = &flat {
                     let tip = f.tip(p);
@@ -1883,7 +1939,7 @@ impl ParallelPlan {
                         return Ok(false);
                     }
                     return region_limits.as_ref().map_or(Ok(true), |l| {
-                        l.margin(p, tip - spacing, true).map(|m| m >= spacing / 2.)
+                        contained(l, p, p, tip - spacing).map(|m| m >= spacing / 2.)
                     });
                 }
                 let here = surface.contact(p, inflated, &mut slope_work, cancel)?;
@@ -1902,7 +1958,8 @@ impl ParallelPlan {
                 // spacing either way), is inside the limits; its tip may dip
                 // up to a spacing lower between samples.
                 if let Some(l) = &region_limits
-                    && l.margin(p, here.center_z - radius - spacing, true)? < spacing / 2.
+                    && contained(l, p, here.contact_xy(p), here.center_z - radius - spacing)?
+                        < spacing / 2.
                 {
                     return Ok(false);
                 }
@@ -1971,6 +2028,7 @@ impl ParallelPlan {
             scallop_height_mm: scallop.map(|(h, _)| h),
             scallop_stepover_mm: scallop.map(|(_, s)| s),
             pass_angle_deg: angle.map(f64::to_degrees),
+            contain_by: op.contain_by.filter(|b| *b != ContainBy::Cutter),
             slope_aware_stepover: op.slope_aware_stepover,
             rows_completed: 0,
             cut_segments: 0,

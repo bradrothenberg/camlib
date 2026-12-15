@@ -83,7 +83,7 @@ How each operation honours them:
 | Pocket, adaptive, roughing | The region to clear becomes (region ∩ containment) − avoid areas, so the planner routes around them; a 0.02 mm clearance is kept from their edges |
 | Facing | Limits that cannot reach the facing are left out and the native facing runs, move for move: avoid areas whose top is at or below `floor_z_mm`, and any limits every native move is proven clear of (setup jaws beside the stock, say). Limits that reach it keep the facing's own rows and stop each where the limits stop the cutter, link them at depth where a proven link exists, and finish with one climb pass along each limit's edge; every entry is a plunge with the whole cutter `entry_air_gap_mm` clear of the stock (a stretch no such entry or link reaches is refused, never plunged into). See [Facing round limits](#facing-round-limits). Choose an explicit X or Y axis and zigzag mode. |
 | Contour, chamfer, trace | Blocked stretches of a loop are lifted over (to the highest avoid top, at least the retract height); blocked starts, leads and entries are refused, as is lifting with wear compensation |
-| Parallel and its patterns, waterline, flat areas | Pass stretches whose cutter is not proven inside the limits are left out; the rest is cut as separate runs |
+| Parallel and its patterns, waterline, flat areas | Pass stretches whose cutter is not proven inside the limits are left out; the rest is cut as separate runs. Parallel and its patterns take `contain_by` (below) |
 | Drilling, bore, reaming, tapping, thread milling, slots | A hole or slot whose footprint enters an avoid area or leaves the containment is refused, naming it |
 
 Every rapid and link is checked against the avoid areas; one that passes
@@ -1956,6 +1956,25 @@ climb milling and on the left conventional: `axis="x"` cuts conventional and
 `reverse` that disagrees is refused). (On a slope the ball also
 cuts uphill or downhill; that depends on the surface, not on this option.)
 The report has `one_way: true` when it is set.
+
+`contain_by` (#618) says what a containment (`Limits(contain=...)`) holds in,
+as established CAM offers it ("tool inside the boundary", "tool centre on the
+boundary", a contact-point boundary for finishing a selected area):
+- `"cutter"`, the default, keeps the whole cutter inside.
+- `"center"` keeps the tool centre inside, so the cutter may reach a radius
+  past the boundary. Each sample's centre clears the boundary by half the
+  sample spacing, so the whole stretch between samples is proven inside.
+- `"contact"` keeps a ball's contact point with the part inside, so the
+  boundary selects the finished area of the surface. The contact point is
+  decided at each sample, at most a quarter of the ball radius apart, and must
+  clear the boundary by half that spacing. Between samples it moves with the
+  surface, and on a sharp concave edge it can jump. It is a selection of where
+  to finish; the cut itself is lifted and certified against the part as
+  everywhere. Ball end mills only.
+
+Avoid areas always keep the whole cutter out. `contain_by` without a
+containment is refused. The report gives `contain_by` when it is not
+`"cutter"`.
 
 `scallop_height_mm` (#618) sets the stepover from the finish wanted, in place
 of `stepover_mm` (leave that 0), for every pattern that takes a stepover. Two
