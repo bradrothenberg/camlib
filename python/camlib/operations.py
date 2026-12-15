@@ -73,6 +73,9 @@ class Waterline:
     # end mills (#618).
     scallop_height_mm: float | None = field(default=None, kw_only=True)
 
+    # What a containment holds in (#618): 'cutter' (the default) or 'center' (the tool centre).
+    contain_by: str | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         sense = result.pop("cutting_sense")
@@ -92,7 +95,8 @@ class Waterline:
             tool=getattr(self.tool, "id", self.tool),
             surface=self.surface.to_dict() if hasattr(self.surface, "to_dict") else self.surface,
         )
-        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm', 'scallop_height_mm'):
+        _check_contain_by(result)
+        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm', 'scallop_height_mm', 'contain_by'):
             if result.get(key, 0) is None:
                 result.pop(key)
         if not result['ramp']:

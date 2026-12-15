@@ -94,6 +94,9 @@ pub(crate) struct PreparedLimits {
     contain: Option<PreparedRegion>,
     avoid: Vec<(PreparedRegion, f64)>,
     radius: f64,
+    /// The radius the containment holds in: the cutter's, or 0 for the tool
+    /// centre (#618, `centred`). Avoid areas always use `radius`.
+    contain_radius: f64,
     tolerance: f64,
 }
 /// Smallest sample spacing when proving a move inside the limits.
@@ -117,8 +120,16 @@ impl PreparedLimits {
                 .map(|a| Ok((a.region.prepare(options)?, a.top_z_mm)))
                 .collect::<Result<_, String>>()?,
             radius,
+            contain_radius: radius,
             tolerance: tolerance_mm,
         })
+    }
+    /// As `new`, with the containment holding in the tool centre (#618):
+    /// the cutter may reach past its boundary by its radius.
+    pub(crate) fn centred(limits: &Limits, radius: f64, tolerance_mm: f64) -> Result<Self, String> {
+        let mut prepared = Self::new(limits, radius, tolerance_mm)?;
+        prepared.contain_radius = 0.;
+        Ok(prepared)
     }
     /// Signed margin of the cutter disk at `xy` with its tip at (or reaching
     /// down to) `tip_z`: positive when allowed by at least that much. The
@@ -128,7 +139,7 @@ impl PreparedLimits {
         if let Some(contain) = self.contain.as_ref().filter(|_| cutting) {
             let q = contain.query(xy)?;
             let signed = q.signed_clearance_mm.unwrap_or(f64::NEG_INFINITY);
-            margin = margin.min(signed - self.radius - q.uncertainty_mm - self.tolerance);
+            margin = margin.min(signed - self.contain_radius - q.uncertainty_mm - self.tolerance);
         }
         for (area, top) in &self.avoid {
             if tip_z >= *top {

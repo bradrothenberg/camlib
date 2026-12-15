@@ -2593,6 +2593,13 @@ right of the travel: climb); a program that states `reverse` keeps it, and one
 that states both must agree. Before #618 a program that stated neither was
 conventional.
 
+`contain_by` (#618) says what a containment holds in, for every cutting move
+of the level: contours, ramps and leads. `"cutter"`, the default, keeps the
+whole cutter inside; `"center"` keeps the tool centre inside, proven at the
+sample spacing as the cutter is. Parallel's `"contact"` is refused here, and so
+is `contain_by` with no containment. Avoid areas always keep the whole cutter
+out.
+
 `scallop_height_mm` (#618) sets the stepdown from the finish wanted on vertical
 walls, in place of `stepdown_mm` (leave that 0). Levels a spacing `s` apart
 leave a cusp `rc - sqrt(rc^2 - (s/2)^2)` on a vertical wall, with `rc` the

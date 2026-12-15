@@ -3064,3 +3064,65 @@ fn scallop_height_sets_the_stepdown_that_leaves_it_on_walls() {
     let error = WaterlinePlan::prepare(both, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap();
     assert!(error.contains("not both"), "{error}");
 }
+
+/// #618: Waterline's containment holds in the whole cutter by default and the tool centre with `contain_by` center,
+/// read from the cut moves: the left half of the stock (x <= 12) keeps every 2 mm ball centre at x <= 10 by default,
+/// and at x <= 12 (reaching past 10) with the centre. Contact is refused (Parallel's), as is center with no containment.
+#[test]
+fn waterline_containment_holds_the_cutter_or_the_centre() {
+    use camlib::{
+        finishing::ContainBy,
+        limits::Limits,
+        motion::MoveKind,
+        planar::{Boundary, Component, PlanarRegion},
+        stock::Stock,
+        waterline::WaterlinePlan,
+    };
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let spec = m.stock.height().unwrap();
+    let half = PlanarRegion {
+        version: 1,
+        units: "mm".into(),
+        name: "left half".into(),
+        boundary_error_mm: 0.,
+        source: serde_json::Value::Null,
+        components: vec![Component {
+            outer: Boundary {
+                vertices: vec![[-10., -10., 0.], [12., -10., 0.], [12., 26., 0.], [-10., 26., 0.]],
+            },
+            holes: vec![],
+        }],
+    };
+    let reach = |by: Option<ContainBy>| {
+        let mut op = operation(&m);
+        op.limits = Some(Limits { contain: Some(half.clone()), avoid: vec![] });
+        op.contain_by = by;
+        let mut plan = WaterlinePlan::prepare(op, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).unwrap();
+        let tool = m.tools[0].prepare().unwrap();
+        let mut stock = Stock::new(spec.clone()).unwrap();
+        let mut furthest = f64::NEG_INFINITY;
+        while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+            if motion.kind == MoveKind::Cut {
+                furthest = furthest.max(motion.curve.start()[0]).max(motion.curve.end()[0]);
+            }
+            let delta = stock.preview_sweep(&tool, &motion, 1., m.sweep, &cancel).unwrap();
+            stock.apply_delta(&delta).unwrap();
+        }
+        furthest
+    };
+    let cutter = reach(None);
+    assert!(cutter <= 10. + 1e-9, "whole cutter: a centre at x {cutter}");
+    let centre = reach(Some(ContainBy::Center));
+    assert!(centre <= 12. + 1e-9 && centre > 10.5, "centre: furthest at x {centre}");
+    let refused = |op: camlib::waterline::WaterlineOperation| {
+        WaterlinePlan::prepare(op, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap()
+    };
+    let mut contact = operation(&m);
+    contact.limits = Some(Limits { contain: Some(half), avoid: vec![] });
+    contact.contain_by = Some(ContainBy::Contact);
+    assert!(refused(contact).contains("Parallel's"));
+    let mut bare = operation(&m);
+    bare.contain_by = Some(ContainBy::Center);
+    assert!(refused(bare).contains("has none"));
+}
