@@ -69,6 +69,10 @@ class Waterline:
     # spindle, as Roughing, Pocket and Contour (#618). It sets reverse.
     cutting_sense: str | None = field(default=None, kw_only=True)
 
+    # Scallop height (mm) to leave on vertical walls, in place of stepdown_mm (leave it 0): ball and bull-nose
+    # end mills (#618).
+    scallop_height_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         sense = result.pop("cutting_sense")
@@ -88,7 +92,7 @@ class Waterline:
             tool=getattr(self.tool, "id", self.tool),
             surface=self.surface.to_dict() if hasattr(self.surface, "to_dict") else self.surface,
         )
-        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm', 'scallop_height_mm'):
             if result.get(key, 0) is None:
                 result.pop(key)
         if not result['ramp']:
@@ -161,6 +165,10 @@ class Parallel:
     # exactly; any other angle runs the rows along it and steps them toward the angle plus 90 degrees.
     pass_angle_deg: float | None = field(default=None, kw_only=True)
 
+    # Scallop (cusp) height (mm) to leave, in place of stepover_mm (leave it 0): the stepover that leaves it on a
+    # flat, for ball and bull-nose end mills (#618).
+    scallop_height_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         result["reverse"] = _rows_reverse(
@@ -174,7 +182,7 @@ class Parallel:
             tool=getattr(self.tool, "id", self.tool),
             surface=self.surface.to_dict() if hasattr(self.surface, "to_dict") else self.surface,
         )
-        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm', 'omit_empty_cuts'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm', 'omit_empty_cuts', 'scallop_height_mm'):
             if result.get(key, 0) is None:
                 result.pop(key)
         for key in ('one_way', 'slope_aware_stepover'):
@@ -207,7 +215,7 @@ def _pattern_dict(op, kind, pattern_fields):
         tool=getattr(op.tool, "id", op.tool),
         surface=op.surface.to_dict() if hasattr(op.surface, "to_dict") else op.surface,
     )
-    for key in ("retract_z_mm", "feed_z_mm", "rest_threshold_mm", "omit_empty_cuts"):
+    for key in ("retract_z_mm", "feed_z_mm", "rest_threshold_mm", "omit_empty_cuts", "scallop_height_mm"):
         if result.get(key, 0) is None:
             result.pop(key)
     _drop_default_slopes(result)
@@ -343,6 +351,9 @@ class Scallop:
     # Climb (None or 'climb') or 'conventional' milling with a clockwise spindle: each pass keeps the stock still to
     # cut, the side further from the boundary, on the cutter's right (climb) or left (#618).
     cutting_sense: str | None = field(default=None, kw_only=True)
+    # Scallop (cusp) height (mm) to leave, in place of stepover_mm (leave it 0): the stepover that leaves it on a
+    # flat, for ball and bull-nose end mills (#618).
+    scallop_height_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         _check_sense(self.cutting_sense)
@@ -416,6 +427,10 @@ class Geodesic:
     # Stretches where the cutter is proven above the original stock top cut nothing and are left out
     # (None or True, #613); False keeps every pass whole.
     omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+
+    # Scallop (cusp) height (mm) to leave, in place of stepover_mm (leave it 0): the stepover that leaves it on a
+    # flat, for ball and bull-nose end mills (#618).
+    scallop_height_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = _pattern_dict(self, "geodesic", ())
@@ -543,6 +558,10 @@ class Spiral:
     # (None or True, #613); False keeps every pass whole.
     omit_empty_cuts: bool | None = field(default=None, kw_only=True)
 
+    # Scallop (cusp) height (mm) to leave, in place of stepover_mm (leave it 0): the stepover that leaves it on a
+    # flat, for ball and bull-nose end mills (#618).
+    scallop_height_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         return _pattern_dict(
             self, "spiral", ("center_mm", "inner_radius_mm", "outer_radius_mm", "outward", "clockwise")
@@ -639,6 +658,10 @@ class Morph:
     # Stretches where the cutter is proven above the original stock top cut nothing and are left out
     # (None or True, #613); False keeps every pass whole.
     omit_empty_cuts: bool | None = field(default=None, kw_only=True)
+
+    # Scallop (cusp) height (mm) to leave, in place of stepover_mm (leave it 0): the stepover that leaves it on a
+    # flat, for ball and bull-nose end mills (#618).
+    scallop_height_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(self, "morph", ("from_path", "to_path"))

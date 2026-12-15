@@ -3024,3 +3024,43 @@ fn contours_round_walls_that_are_the_stocks_own_faces_are_left_out() {
         }
     }
 }
+
+/// #618: scallop height on the walls in place of a stepdown. The stepdown it sets leaves that height on a vertical wall
+/// by the independent circle formula, and the plan's levels are those of that stepdown given directly; both given is
+/// refused.
+#[test]
+fn scallop_height_sets_the_stepdown_that_leaves_it_on_walls() {
+    use camlib::{stock::Stock, waterline::WaterlinePlan};
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let spec = m.stock.height().unwrap();
+    let radius = m.tools[0].cutter.diameter_mm / 2.;
+    let h = 0.05;
+    let mut by_height = operation(&m);
+    by_height.stepdown_mm = 0.;
+    by_height.scallop_height_mm = Some(h);
+    let levels = |op: camlib::waterline::WaterlineOperation| {
+        let mut plan = WaterlinePlan::prepare(op, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).unwrap();
+        let tool = m.tools[0].prepare().unwrap();
+        let mut stock = Stock::new(spec.clone()).unwrap();
+        let mut cuts = vec![];
+        while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+            let delta = stock.preview_sweep(&tool, &motion, 1., m.sweep, &cancel).unwrap();
+            stock.apply_delta(&delta).unwrap();
+            cuts.push((motion.kind, motion.curve.start(), motion.curve.end()));
+        }
+        (cuts, plan.report().scallop_height_mm, plan.report().scallop_stepdown_mm)
+    };
+    let (by, reported, stepdown) = levels(by_height.clone());
+    assert_eq!(reported, Some(h));
+    let s = stepdown.unwrap();
+    let cusp = radius - (radius * radius - s * s / 4.).sqrt();
+    assert!((cusp - h).abs() < 1e-12, "stepdown {s} leaves {cusp}, not {h}");
+    let mut direct = operation(&m);
+    direct.stepdown_mm = s;
+    assert_eq!(by, levels(direct).0);
+    let mut both = by_height;
+    both.stepdown_mm = 0.5;
+    let error = WaterlinePlan::prepare(both, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap();
+    assert!(error.contains("not both"), "{error}");
+}

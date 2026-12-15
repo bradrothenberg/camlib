@@ -1940,6 +1940,18 @@ climb milling and on the left conventional: `axis="x"` cuts conventional and
 cuts uphill or downhill; that depends on the surface, not on this option.)
 The report has `one_way: true` when it is set.
 
+`scallop_height_mm` (#618) sets the stepover from the finish wanted, in place
+of `stepover_mm` (leave that 0), for every pattern that takes a stepover. Two
+arcs of the cutter's round, radius `rc`, a spacing `s` apart on a flat leave a
+cusp `h = rc - sqrt(rc^2 - (s/2)^2)`, so `s = 2 sqrt(h (2 rc - h))`. Its
+first-order form `h ~ s^2 / (8 rc)` is the tool maker's (IMCO, "Adjustments
+for Ball Nose End Mills"). A ball's round is its radius. A bull nose's is its
+corner radius, which governs on slopes; on a flat its flat bottom leaves less.
+Flat end mills leave no round scallop and are refused, as is a height of `rc`
+or more. On slopes a raster's cusp grows with the slope, and
+`slope_aware_stepover` keeps it. The report gives `scallop_height_mm` and the
+`scallop_stepover_mm` it set.
+
 `pass_angle_deg` (#618) sets the raster's pass angle in degrees from +X, in
 place of `axis`. 0 and 180 are `axis="x"`, and 90 and 270 are `axis="y"`,
 planned exactly as those. Any other angle runs the rows along it, taken in
@@ -2544,6 +2556,14 @@ sets the engine's `reverse` (`True` runs every contour with the part on the
 right of the travel: climb); a program that states `reverse` keeps it, and one
 that states both must agree. Before #618 a program that stated neither was
 conventional.
+
+`scallop_height_mm` (#618) sets the stepdown from the finish wanted on vertical
+walls, in place of `stepdown_mm` (leave that 0). Levels a spacing `s` apart
+leave a cusp `rc - sqrt(rc^2 - (s/2)^2)` on a vertical wall, with `rc` the
+ball's radius or the bull nose's corner radius: the same formula as Parallel's
+`scallop_height_mm`. Shallower slopes then get the in-between levels below.
+Flat end mills are refused. The report gives `scallop_height_mm` and the
+`scallop_stepdown_mm` it set.
 
 That outline is the part's shadow at or above the level, the same conservative
 region 3D roughing protects its layers with and

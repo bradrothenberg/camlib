@@ -1131,3 +1131,54 @@ fn pass_angle_is_refused_off_the_raster_and_against_axis_y() {
     op.axis = TraverseAxis::Y;
     assert!(ParallelPlan::prepare(op, &m.tools[0], spec, m.initial_position_mm, 1, &cancel).is_ok());
 }
+
+/// #618: scallop height in place of a stepover. A ball of radius R a spacing s apart on a flat leaves a cusp
+/// R - sqrt(R^2 - (s/2)^2): the stepover a scallop height sets gives back that height by this independent formula, and
+/// the motions are those of that stepover given directly. Refused: both given, a height of the ball radius or more, a
+/// pattern without a stepover, and a flat end mill (no round scallop).
+#[test]
+fn scallop_height_sets_the_stepover_that_leaves_it() {
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let spec = m.stock.height().unwrap();
+    let radius = m.tools[0].cutter.diameter_mm / 2.;
+    let h = 0.01;
+    let mut by_height = operation(&m);
+    by_height.stepover_mm = 0.;
+    by_height.scallop_height_mm = Some(h);
+    let plan = ParallelPlan::prepare(by_height.clone(), &m.tools[0], spec, m.initial_position_mm, 1, &cancel).unwrap();
+    let s = plan.report().scallop_stepover_mm.unwrap();
+    assert_eq!(plan.report().scallop_height_mm, Some(h));
+    let cusp = radius - (radius * radius - s * s / 4.).sqrt();
+    assert!((cusp - h).abs() < 1e-12, "stepover {s} leaves {cusp}, not {h}");
+    assert!(plan.report().row_pitch_mm <= s + 1e-12);
+    let mut direct = operation(&m);
+    direct.stepover_mm = s;
+    let (a, b) = (run_rows(&m, by_height.clone()).0, run_rows(&m, direct).0);
+    assert_eq!(a.len(), b.len());
+    for ((p, _), (q, _)) in a.iter().zip(&b) {
+        assert_eq!((p.kind, p.curve.start(), p.curve.end()), (q.kind, q.curve.start(), q.curve.end()));
+    }
+    let refused = |op: ParallelOperation, tools: &[camlib::tool::ToolAssembly]| {
+        ParallelPlan::prepare(op, &tools[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap()
+    };
+    let mut both = by_height.clone();
+    both.stepover_mm = 0.5;
+    assert!(refused(both, &m.tools).contains("not both"));
+    let mut deep = by_height.clone();
+    deep.scallop_height_mm = Some(radius);
+    assert!(refused(deep, &m.tools).contains("less than the cutter's round radius"));
+    let mut radial = by_height.clone();
+    radial.pattern = FinishPattern::Radial {
+        center_mm: [12., 8.],
+        angular_step_deg: 30.,
+        inner_radius_mm: 0.,
+        outer_radius_mm: None,
+        start_angle_deg: 0.,
+        alternate: false,
+    };
+    assert!(refused(radial, &m.tools).contains("does not use"));
+    let mut flat = m.tools.clone();
+    flat[0].cutter.shape = camlib::tool::CutterShape::Flat;
+    assert!(refused(by_height, &flat).contains("ball or bull-nose"));
+}

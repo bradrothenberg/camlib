@@ -17,6 +17,38 @@ pub use patterns::{FinishPattern, GeodesicSeed};
 /// One XY polyline of a scan pattern.
 type Pass = Vec<[f64; 2]>;
 
+/// The spacing between passes that leaves a scallop (cusp) of height `h`
+/// (#618): two arcs of the cutter's round, radius `rc`, a spacing `s` apart
+/// on a flat meet `h = rc - sqrt(rc^2 - (s/2)^2)` above it, so
+/// `s = 2 sqrt(h (2 rc - h))`. Its first-order form `h ~ s^2 / (8 rc)` is the
+/// tool maker's (IMCO, "Adjustments for Ball Nose End Mills", Technical
+/// Resources p. 134). A ball's round is its radius. A bull nose's is its
+/// corner radius, which governs on slopes and walls: on a flat its flat
+/// bottom leaves less. Between waterline levels on a vertical wall the same
+/// spacing is the stepdown. Other cutters leave no round scallop.
+pub(crate) fn scallop_spacing(
+    what: &str,
+    shape: &CutterShape,
+    radius: f64,
+    h: f64,
+) -> Result<f64, String> {
+    let rc = match *shape {
+        CutterShape::Ball => radius,
+        CutterShape::Bull { corner_radius_mm } if corner_radius_mm > 0. => corner_radius_mm,
+        _ => {
+            return Err(format!(
+                "{what}: scallop_height_mm needs a ball or bull-nose end mill, whose round leaves the scallop; give the spacing instead"
+            ));
+        }
+    };
+    if !(h.is_finite() && h > 0. && h < rc) {
+        return Err(format!(
+            "{what}: scallop_height_mm {h} must be positive and less than the cutter's round radius {rc}"
+        ));
+    }
+    Ok(2. * (h * (2. * rc - h)).sqrt())
+}
+
 /// The pass angle (#618) in radians within (0, pi), for a raster whose rows
 /// run along neither axis. A multiple of 90 degrees sets `axis` instead (and
 /// clears the angle), so those rasters plan exactly as before.
@@ -353,6 +385,11 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// project, which require 0.
     #[serde(default)]
     pub stepover_mm: f64,
+    /// The scallop (cusp) height to leave, in place of `stepover_mm` (#618):
+    /// the stepover is the spacing that leaves it on a flat (see
+    /// `scallop_spacing`). For the patterns that take a stepover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scallop_height_mm: Option<f64>,
     /// Fit constant-height XY arcs inside the existing path-error budget.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fit_arcs: bool,
@@ -892,6 +929,7 @@ impl<G> ParallelOperation<G> {
             surface: f(self.surface)?,
             floor_z_mm: self.floor_z_mm,
             stepover_mm: self.stepover_mm,
+            scallop_height_mm: self.scallop_height_mm,
             fit_arcs: self.fit_arcs,
             clearance_z_mm: self.clearance_z_mm,
             axis: self.axis,
@@ -933,6 +971,11 @@ pub struct ParallelReport {
     pub triangles: usize,
     pub rows: usize,
     pub row_pitch_mm: f64,
+    /// The scallop height asked for, and the stepover it set (#618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scallop_height_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scallop_stepover_mm: Option<f64>,
     /// The raster's pass angle, when it is not along X or Y (#618).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pass_angle_deg: Option<f64>,
@@ -1243,6 +1286,35 @@ impl ParallelPlan {
         let cutter = prepared.cutter().definition();
         let radius = cutter.diameter_mm / 2.;
         let guard = 16. * op.tolerance_mm;
+        // Scallop height in place of a stepover (#618).
+        let scallop = match op.scallop_height_mm {
+            None => None,
+            Some(h) => {
+                if op.stepover_mm != 0. {
+                    return Err(format!(
+                        "parallel finishing: give scallop_height_mm or stepover_mm, not both (stepover_mm {}, scallop_height_mm {h})",
+                        op.stepover_mm
+                    ));
+                }
+                if !matches!(
+                    op.pattern,
+                    FinishPattern::Raster
+                        | FinishPattern::Spiral { .. }
+                        | FinishPattern::Scallop
+                        | FinishPattern::ScallopIntrinsic
+                        | FinishPattern::Geodesic { .. }
+                        | FinishPattern::Morph { .. }
+                ) {
+                    return Err(format!(
+                        "scallop_height_mm sets a stepover, which the {} pattern does not use",
+                        op.pattern.name()
+                    ));
+                }
+                let spacing = scallop_spacing("parallel finishing", &cutter.shape, radius, h)?;
+                op.stepover_mm = spacing;
+                Some((h, spacing))
+            }
+        };
         // Kernel coordinates at a coincident stock face can differ by a few
         // floating-point ulps. Entry reach already includes the larger guard;
         // this admission allowance does not change the protected target.
@@ -1896,6 +1968,8 @@ impl ParallelPlan {
             triangles: mesh.triangles.len(),
             rows,
             row_pitch_mm: pitch,
+            scallop_height_mm: scallop.map(|(h, _)| h),
+            scallop_stepover_mm: scallop.map(|(_, s)| s),
             pass_angle_deg: angle.map(f64::to_degrees),
             slope_aware_stepover: op.slope_aware_stepover,
             rows_completed: 0,

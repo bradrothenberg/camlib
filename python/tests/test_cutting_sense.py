@@ -316,3 +316,17 @@ class ParallelPassAngle(unittest.TestCase):
                 conventional = self.parallel(one_way=True, cutting_sense='conventional', pass_angle_deg=angle)
                 self.assertEqual(climb['reverse'], climb_reverse)
                 self.assertEqual(conventional.to_dict()['reverse'], not climb_reverse)
+
+
+class ScallopHeight(unittest.TestCase):
+    """#618: scallop_height_mm reaches the engine only when given (Parallel, the pattern operations, Waterline)."""
+
+    def test_scallop_height_is_sent_when_given(self):
+        from camlib.operations import Parallel, Scallop
+
+        parallel = Parallel('par', tool(), {'triangles': []}, 0, 0, 12, **CUTTING)
+        self.assertNotIn('scallop_height_mm', parallel.to_dict())
+        self.assertEqual(replace(parallel, scallop_height_mm=0.01).to_dict()['scallop_height_mm'], 0.01)
+        scallop = Scallop('sc', tool(), {'triangles': []}, 0, 0, 12, **CUTTING)
+        self.assertNotIn('scallop_height_mm', scallop.to_dict())
+        self.assertEqual(replace(scallop, scallop_height_mm=0.02).to_dict()['scallop_height_mm'], 0.02)

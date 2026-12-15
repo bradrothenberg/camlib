@@ -746,6 +746,11 @@ pub struct WaterlineOperation<G = SurfaceMesh> {
     pub top_z_mm: f64,
     pub bottom_z_mm: f64,
     pub stepdown_mm: f64,
+    /// The scallop height to leave on vertical walls, in place of
+    /// `stepdown_mm` (#618): the stepdown is the spacing that leaves it
+    /// (`finishing::scallop_spacing`). Ball and bull-nose end mills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scallop_height_mm: Option<f64>,
     pub clearance_z_mm: f64,
     pub contour_error_mm: f64,
     pub safety_margin_mm: f64,
@@ -821,6 +826,7 @@ impl<G> WaterlineOperation<G> {
             top_z_mm: self.top_z_mm,
             bottom_z_mm: self.bottom_z_mm,
             stepdown_mm: self.stepdown_mm,
+            scallop_height_mm: self.scallop_height_mm,
             clearance_z_mm: self.clearance_z_mm,
             contour_error_mm: self.contour_error_mm,
             safety_margin_mm: self.safety_margin_mm,
@@ -881,6 +887,11 @@ pub struct WaterlineReport {
     pub levels: usize,
     pub levels_completed: usize,
     pub empty_levels: usize,
+    /// The wall scallop height asked for, and the stepdown it set (#618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scallop_height_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scallop_stepdown_mm: Option<f64>,
     /// Contours left out because they lie wholly outside the original stock
     /// by more than the cutter radius (`omit_empty_cuts`, #613). Absent when
     /// none.
@@ -1755,7 +1766,7 @@ impl WaterlinePlan {
     /// `per_move_depth`: the depth below the stock top is checked on every
     /// feed move against the committed stock (`move_depth`), not here.
     fn prepare_depth(
-        op: WaterlineOperation,
+        mut op: WaterlineOperation,
         tool: &ToolAssembly,
         spec: &StockSpec,
         initial: Vec3,
@@ -1769,6 +1780,22 @@ impl WaterlinePlan {
         let cutter = prepared.cutter().definition();
         let radius = cutter.diameter_mm / 2.;
         let guard = 16. * op.tolerance_mm;
+        // Scallop height on the walls in place of a stepdown (#618).
+        let scallop = match op.scallop_height_mm {
+            None => None,
+            Some(h) => {
+                if op.stepdown_mm != 0. {
+                    return Err(format!(
+                        "waterline: give scallop_height_mm or stepdown_mm, not both (stepdown_mm {}, scallop_height_mm {h})",
+                        op.stepdown_mm
+                    ));
+                }
+                let spacing =
+                    crate::finishing::scallop_spacing("waterline", &cutter.shape, radius, h)?;
+                op.stepdown_mm = spacing;
+                Some((h, spacing))
+            }
+        };
         let inflated =
             radius + op.stock_to_leave_mm + op.surface.surface_error_mm + op.safety_margin_mm;
         let protected = inflated - op.safety_margin_mm + guard;
@@ -2201,6 +2228,8 @@ impl WaterlinePlan {
             levels,
             levels_completed: 0,
             empty_levels: 0,
+            scallop_height_mm: scallop.map(|(h, _)| h),
+            scallop_stepdown_mm: scallop.map(|(_, s)| s),
             outside_stock_loops: 0,
             scallop_levels: 0,
             foot_levels,
