@@ -555,6 +555,13 @@ pub struct PocketReport {
     pub entry_navigation_moves: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exterior_links: Option<usize>,
+    /// Links at depth inside the stock fed at the link feed because the
+    /// committed stock proves the cutter's footprint along them clear (#643),
+    /// and their length. None unless a link feed is declared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleared_links: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleared_link_mm: Option<f64>,
     #[serde(skip_serializing_if = "air_entry::none")]
     pub cleared_entry_descents: usize,
     /// Proofs that an entry's column or path is clear of stock which ran
@@ -1559,6 +1566,8 @@ pub struct PocketPlan {
     rest_tool: Option<ToolAssembly>,
     air_entry_parts: Vec<(f64, f64)>,
     exterior_link: Option<(f64, f64)>, // authored feed and full assembly radius
+    /// The link feed for links at depth the committed stock proves clear (#643).
+    cleared_link: Option<f64>,
     /// Committed-clearance scene for air entries, extended incrementally from
     /// the stock's column history (see `ClearanceCursor`).
     entry_scene: EntrySceneCache,
@@ -1613,6 +1622,15 @@ impl PocketPlan {
     pub(crate) fn enable_exterior_links(&mut self, feed: f64, radius: f64) {
         self.exterior_link = Some((feed, radius));
         self.report.exterior_links = Some(0);
+    }
+    /// Feed a horizontal link at depth at `feed` where the committed stock's
+    /// whole-cell upper bounds prove the cutter's footprint along it clear of
+    /// stock (`Stock::may_remove_material`, as `engagement_front` links do);
+    /// every other link keeps the cutting feed. Needs committed stock.
+    pub(crate) fn enable_cleared_links(&mut self, feed: f64) {
+        self.cleared_link = Some(feed);
+        self.report.cleared_links = Some(0);
+        self.report.cleared_link_mm = Some(0.);
     }
     pub(crate) fn enable_empty_cuts(&mut self) {
         self.report.empty_cuts = Some(Default::default());
@@ -2045,6 +2063,8 @@ impl PocketPlan {
             entry_turns: 0,
             entry_navigation_moves: 0,
             exterior_links: None,
+            cleared_links: None,
+            cleared_link_mm: None,
             cleared_entry_descents: 0,
             entry_proofs_unresolved: 0,
             entry_geometry_work: 0,
@@ -2113,6 +2133,7 @@ impl PocketPlan {
             rest_stock_identity: None,
             rest_pending: None,
             exterior_link: None,
+            cleared_link: None,
             entry_helix_end: None,
             operation: op,
             source,
@@ -3093,6 +3114,7 @@ impl PocketPlan {
         if self.operation.rest_tolerance_mm.is_some()
             || self.report.empty_cuts.is_some()
             || self.stock_top.is_some()
+            || self.cleared_link.is_some()
             || self
                 .operation
                 .entry
@@ -3115,6 +3137,7 @@ impl PocketPlan {
             || self.operation.entry.is_some()
             || self.report.empty_cuts.is_some()
             || self.stock_top.is_some()
+            || self.cleared_link.is_some()
         {
             if stock.spec() != &self.stock_spec
                 || stock.generation() == u64::MAX
@@ -3519,6 +3542,44 @@ impl PocketPlan {
             }) {
                 motion.feed_mm_min = Some(feed);
                 *self.report.exterior_links.as_mut().unwrap() += 1;
+            }
+        }
+        if let Some(feed) = self.cleared_link
+            && kind == MoveKind::Link
+            && motion.curve.start()[2] == motion.curve.end()[2]
+            && matches!(
+                motion.curve,
+                Curve::Line { .. }
+                    | Curve::Arc {
+                        plane: crate::motion::Plane::Xy,
+                        ..
+                    }
+            )
+            && motion.feed_mm_min.is_some_and(|previous| feed > previous)
+        {
+            let stock = stock.ok_or("a pocket's link feed needs committed stock")?;
+            // The rate is part of the motion bound to the next stock commit,
+            // so it is proven at the rate the motion carries. Cells this layer
+            // cut keep an upper bound a path error above its depth: material
+            // no thicker than 16 tolerances (at most 0.1 mm) counts as none,
+            // as for engagement_front's links. A proof that runs out of work
+            // proves nothing and the link keeps the cutting feed.
+            let skin = (16. * self.operation.tolerance_mm).min(0.1);
+            let mut probe = motion.clone();
+            probe.feed_mm_min = Some(feed);
+            let mut work = 1usize << 20;
+            if !stock.may_remove_material(
+                &probe,
+                self.radius,
+                skin,
+                self.operation.tolerance_mm,
+                &mut work,
+                cancel,
+            )? {
+                let length = path.length_mm();
+                motion.feed_mm_min = Some(feed);
+                *self.report.cleared_links.as_mut().unwrap() += 1;
+                *self.report.cleared_link_mm.as_mut().unwrap() += length;
             }
         }
         let ramp = self

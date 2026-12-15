@@ -1869,6 +1869,7 @@ impl RoughingPlan {
                                 (exterior_link, &mut plan)
                             {
                                 p.enable_exterior_links(feed, radius);
+                                p.enable_cleared_links(feed);
                             }
                             if op.omit_empty_cuts.unwrap_or(true) {
                                 match &mut plan {

@@ -914,7 +914,14 @@ refused with its location: export the mesh with shared edge vertices
   radius) past the stock, that takes a holder and shank no wider than that
   band. The guide geometry, entry and cutting feeds, and fixture,
   machine, and posted checks are retained. The report counts promoted
-  `exterior_links`. For engagement-front clearing,
+  `exterior_links`. Inside the stock, the same `link_feed_mm_min` feeds a
+  horizontal link at depth (a line or XY arc) wherever the committed
+  stock's whole-cell upper bounds prove the cutter's footprint along the
+  whole link clear of stock (material within 16 tolerances, at most 0.1 mm,
+  above the link's depth counts as none, as for engagement-front links); a
+  link that may touch stock, or whose proof runs out of work, keeps
+  `feed_mm_min`. Reported per layer as `cleared_links` and
+  `cleared_link_mm` (#643). For engagement-front clearing,
   `link_feed_mm_min` (opt-in, on `Roughing`) feeds the stay-down links at
   that rate wherever the committed stock's whole-cell upper bounds prove the
   cutter's footprint clear of stock (checked in stretches of at most 2 mm);
