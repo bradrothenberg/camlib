@@ -532,12 +532,23 @@ fn to_box(p: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> f64 {
 fn facing_round_clamps_cuts_up_to_them_links_at_depth_and_leaves_only_what_they_block() {
     for axis in [TraverseAxis::X, TraverseAxis::Y] {
         for reverse in [false, true] {
-            check_clamped_facing(axis, reverse);
+            check_clamped_facing(axis, reverse, None);
         }
     }
 }
 
-fn check_clamped_facing(axis: TraverseAxis, reverse: bool) {
+/// #631: the same clamps with rows at a pass angle along neither axis, one
+/// in each quadrant the rows can run in.
+#[test]
+fn facing_round_clamps_at_a_pass_angle_cuts_up_to_them_and_leaves_only_what_they_block() {
+    for degrees in [30., 120.] {
+        for reverse in [false, true] {
+            check_clamped_facing(TraverseAxis::X, reverse, Some(degrees));
+        }
+    }
+}
+
+fn check_clamped_facing(axis: TraverseAxis, reverse: bool, degrees: Option<f64>) {
     // Clamps on the stock's X- and X+ edges whose keep-out reaches the
     // passes (#422), and a low block on its Y- edge whose top lies between
     // the two depth passes (9 and 8): only the last pass goes round it.
@@ -553,6 +564,7 @@ fn check_clamped_facing(axis: TraverseAxis, reverse: bool) {
     let mut op = operation();
     op.axis = axis;
     op.reverse = reverse;
+    op.pass_angle_deg = degrees;
     op.limits = Some(areas(&boxes));
     let cancel = AtomicBool::new(false);
     let mut stock = Stock::new(spec.clone()).unwrap();
@@ -577,6 +589,12 @@ fn check_clamped_facing(axis: TraverseAxis, reverse: bool) {
     let mut position = m.initial_position_mm;
     let mut entries = 0;
     let along = usize::from(axis == TraverseAxis::Y);
+    // The direction the rows run in.
+    let u = match degrees {
+        Some(d) => [d.to_radians().cos(), d.to_radians().sin()],
+        None if along == 0 => [1., 0.],
+        None => [0., 1.],
+    };
     let mut first_rows = Vec::new();
     for motion in &moves {
         let (a, b) = (motion.curve.start(), motion.curve.end());
@@ -615,12 +633,14 @@ fn check_clamped_facing(axis: TraverseAxis, reverse: bool) {
         }
         // A cut brings the cutter over the stock (no pass in air).
         if motion.kind == MoveKind::Cut {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let length = d[0].hypot(d[1]);
             if matches!(motion.curve, Curve::Line { .. })
-                && a[1 - along] == b[1 - along]
-                && a[along] != b[along]
+                && length > 0.
+                && (d[0] * u[1] - d[1] * u[0]).abs() <= 1e-9 * length
                 && !first_rows.contains(&b[2])
             {
-                assert_eq!(b[along] < a[along], reverse, "{motion:?}");
+                assert_eq!(d[0] * u[0] + d[1] * u[1] < 0., reverse, "{motion:?}");
                 first_rows.push(b[2]);
             }
             let over = points.iter().any(|p| {
@@ -636,7 +656,7 @@ fn check_clamped_facing(axis: TraverseAxis, reverse: bool) {
     assert_eq!(first_rows, [9., 8.]);
     // At most one entry for the rows and one for each area's edge per depth
     // pass (two areas at Z 9, three at Z 8): no entry per row.
-    if axis == TraverseAxis::X && !reverse {
+    if axis == TraverseAxis::X && !reverse && degrees.is_none() {
         assert!(entries <= (1 + 2) + (1 + 3), "{entries} entries: {report}");
     }
     assert_eq!(report["around_limits"]["entries"], entries);
@@ -649,10 +669,22 @@ fn check_clamped_facing(axis: TraverseAxis, reverse: bool) {
     let reach = camlib::limits::REGION_CLEARANCE + 1e-3 + half + error;
     for (i, h) in stock.cells().iter().enumerate() {
         assert!(h.lower_mm >= op.floor_z_mm - error - 1e-8, "gouged floor: {h:?}");
+        let c = stock.cell_center(i).unwrap();
+        // Nothing is removed under an area below its top: a cell whose
+        // whole square lies inside it (beyond the sweep's error) keeps its
+        // stock up to the area's top.
+        for &(lo, hi, top) in &boxes {
+            let inset = half + error;
+            if (0..2).all(|k| c[k] >= lo[k] + inset && c[k] <= hi[k] - inset) {
+                assert!(
+                    h.upper_mm >= top.min(spec.max_mm[2]) - error - 1e-8,
+                    "stock removed under the area at {c:?}: {h:?}"
+                );
+            }
+        }
         if h.upper_mm <= op.floor_z_mm + error + 1e-8 {
             continue;
         }
-        let c = stock.cell_center(i).unwrap();
         let near = boxes.iter().any(|&(lo, hi, _)| to_box(c, lo, hi) <= reach);
         assert!(near, "material left at {c:?} where nothing blocks the cutter: {h:?}");
         if to_box(c, boxes[2].0, boxes[2].1) <= reach {
@@ -664,24 +696,90 @@ fn check_clamped_facing(axis: TraverseAxis, reverse: bool) {
     assert_eq!(report["nominal_uncovered_area_mm2"], around["unreachable_area_mm2"]);
 }
 
-#[test]
-fn facing_round_a_containment_inside_the_stock_is_refused_not_plunged() {
-    // Every row stretch then stops inside the stock at both ends: no entry
-    // from air reaches them, and none is plunged into.
-    let m = fixture();
-    let mut op = operation();
+/// A containment region from four corners (counter-clockwise).
+fn containment(lo: [f64; 2], hi: [f64; 2]) -> camlib::limits::Limits {
     let mut limits = avoid([0., 0.], [0., 0.], 0.);
     limits.avoid.clear();
     limits.contain = Some(
         serde_json::from_value(serde_json::json!({
             "version": 1, "units": "mm", "name": "window", "boundary_error_mm": 0.,
             "components": [{"outer": {"vertices": [
-                [5., 3., 0.], [35., 3., 0.], [35., 21., 0.], [5., 21., 0.]]}, "holes": []}]}))
+                [lo[0], lo[1], 0.], [hi[0], lo[1], 0.], [hi[0], hi[1], 0.], [lo[0], hi[1], 0.]]},
+                "holes": []}]}))
         .unwrap(),
     );
-    op.limits = Some(limits);
-    let error = run_limited(op, &m).unwrap_err();
-    assert!(error.contains("no entry from outside the stock"), "{error}");
+    limits
+}
+
+/// #631: a containment that leaves the stock's X+ strip out, along X and at
+/// pass angles. Read from the moves and the swept stock: every cutter
+/// position keeps inside it, nothing outside it is cut, and everything the
+/// cutter can reach inside it is faced to the floor.
+#[test]
+fn facing_inside_a_containment_cuts_nothing_outside_it_at_any_pass_angle() {
+    let m = fixture();
+    let spec = m.stock.height().unwrap().clone();
+    let r = m.tools[0].cutter.diameter_mm / 2.;
+    let edge = 28.;
+    for degrees in [None, Some(30.), Some(120.)] {
+        let mut op = operation();
+        op.pass_angle_deg = degrees;
+        op.limits = Some(containment([-20., -20.], [edge, 44.]));
+        let cancel = AtomicBool::new(false);
+        let mut stock = Stock::new(spec.clone()).unwrap();
+        let mut plan = camlib::operation::OperationPlan::prepare_with_stock(
+            Operation::Facing(op.clone()),
+            &m.tools[0],
+            &stock,
+            m.initial_position_mm,
+            1,
+            &cancel,
+        )
+        .unwrap();
+        let mut error = 0f64;
+        while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+            error = error.max(commit(&mut stock, &motion, &m));
+            for p in samples(&motion.curve, 0.01) {
+                assert!(
+                    p[0] <= edge - r - camlib::limits::REGION_CLEARANCE + 1e-9,
+                    "{degrees:?}: the cutter leaves the containment at {p:?}: {motion:?}"
+                );
+            }
+        }
+        let report = serde_json::to_value(plan.report()).unwrap();
+        assert_eq!(report["strategy"], "facing_round_limits", "{report}");
+        let half = 0.5 * spec.cell_size_mm * 2f64.sqrt();
+        let reach = camlib::limits::REGION_CLEARANCE + 1e-3 + half + error;
+        for (i, h) in stock.cells().iter().enumerate() {
+            let c = stock.cell_center(i).unwrap();
+            assert!(h.lower_mm >= op.floor_z_mm - error - 1e-8, "gouged floor: {h:?}");
+            if c[0] > edge + half + error {
+                assert!(
+                    h.upper_mm >= spec.max_mm[2] - error - 1e-8,
+                    "{degrees:?}: cut outside the containment at {c:?}: {h:?}"
+                );
+            } else if c[0] < edge - reach {
+                assert!(
+                    h.upper_mm <= op.floor_z_mm + error + 1e-8,
+                    "{degrees:?}: material left inside the containment at {c:?}: {h:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn facing_round_a_containment_inside_the_stock_is_refused_not_plunged() {
+    // Every row stretch then stops inside the stock at both ends: no entry
+    // from air reaches them, and none is plunged into.
+    let m = fixture();
+    for degrees in [None, Some(30.)] {
+        let mut op = operation();
+        op.pass_angle_deg = degrees;
+        op.limits = Some(containment([5., 3.], [35., 21.]));
+        let error = run_limited(op, &m).unwrap_err();
+        assert!(error.contains("no entry from outside the stock"), "{degrees:?}: {error}");
+    }
 }
 
 

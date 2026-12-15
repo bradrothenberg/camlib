@@ -61,22 +61,56 @@ use crate::{
 use serde::Serialize;
 use std::collections::VecDeque;
 
-// Y-facing uses the same row layout in a frame rotated by 90 degrees.
-// A rotation preserves arc sweeps and keeps the climb direction of edges.
-fn to_row_space([x, y, z]: Vec3) -> Vec3 {
-    [y, -x, z]
+/// The frame the rows are laid out in: X along the rows, Y across them.
+/// X facing plans in the world frame; Y facing in a frame rotated by 90
+/// degrees, and a pass angle along neither axis (#631) in one rotated by
+/// that angle, so row space Y is the plan's coordinate across the rows. A
+/// rotation preserves arc sweeps and keeps the climb direction of edges.
+#[derive(Clone, Copy)]
+enum Frame {
+    World,
+    Quarter,
+    Angle { cos: f64, sin: f64 },
 }
-
-fn rotate_region(mut region: PlanarRegion) -> PlanarRegion {
-    for component in &mut region.components {
-        for boundary in std::iter::once(&mut component.outer).chain(&mut component.holes) {
-            for vertex in &mut boundary.vertices {
-                let [x, y, bulge] = *vertex;
-                *vertex = to_row_space([x, y, bulge]);
-            }
+impl Frame {
+    fn of(plan: &FacingPlan) -> Self {
+        match plan.angle {
+            Some(a) => Frame::Angle {
+                cos: a.cos(),
+                sin: a.sin(),
+            },
+            None if plan.axis == 0 => Frame::World,
+            None => Frame::Quarter,
         }
     }
-    region
+    fn to_rows(self, [x, y, z]: Vec3) -> Vec3 {
+        match self {
+            Frame::World => [x, y, z],
+            Frame::Quarter => [y, -x, z],
+            Frame::Angle { cos, sin } => [x * cos + y * sin, y * cos - x * sin, z],
+        }
+    }
+    fn to_world(self, [along, cross, z]: Vec3) -> Vec3 {
+        match self {
+            Frame::World => [along, cross, z],
+            Frame::Quarter => [-cross, along, z],
+            Frame::Angle { cos, sin } => [along * cos - cross * sin, along * sin + cross * cos, z],
+        }
+    }
+    fn point(self, [x, y]: Point) -> Point {
+        let [a, b, _] = self.to_rows([x, y, 0.]);
+        [a, b]
+    }
+    fn region(self, mut region: PlanarRegion) -> PlanarRegion {
+        for component in &mut region.components {
+            for boundary in std::iter::once(&mut component.outer).chain(&mut component.holes) {
+                for vertex in &mut boundary.vertices {
+                    *vertex = self.to_rows(*vertex);
+                }
+            }
+        }
+        region
+    }
 }
 
 /// What facing round limits planned, counted over every depth pass.
@@ -171,6 +205,10 @@ struct Layout {
 }
 
 fn rectangle(name: String, lo: Point, hi: Point) -> PlanarRegion {
+    polygon(name, [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]])
+}
+
+fn polygon(name: String, corners: [Point; 4]) -> PlanarRegion {
     PlanarRegion {
         version: 1,
         units: "mm".into(),
@@ -179,12 +217,7 @@ fn rectangle(name: String, lo: Point, hi: Point) -> PlanarRegion {
         source: serde_json::Value::Null,
         components: vec![Component {
             outer: Boundary {
-                vertices: vec![
-                    [lo[0], lo[1], 0.],
-                    [hi[0], lo[1], 0.],
-                    [hi[0], hi[1], 0.],
-                    [lo[0], hi[1], 0.],
-                ],
+                vertices: corners.iter().map(|c| [c[0], c[1], 0.]).collect(),
             },
             holes: vec![],
         }],
@@ -266,23 +299,76 @@ fn segment_to_rectangle(a: Point, b: Point, lo: Point, hi: Point) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// Distance from the segment `a`-`b` to the closed convex quadrilateral
+/// `corners` (counter-clockwise): the stock in a frame rotated to a pass
+/// angle.
+fn segment_to_quad(a: Point, b: Point, corners: &[Point; 4]) -> f64 {
+    let side = |p: Point, q: Point, r: Point| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let to_segment = |p: Point, a: Point, b: Point| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let n = d[0] * d[0] + d[1] * d[1];
+        let t = if n > 0. {
+            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / n).clamp(0., 1.)
+        } else {
+            0.
+        };
+        metallic::hypot(a[0] + t * d[0] - p[0], a[1] + t * d[1] - p[1])
+    };
+    let edges = || (0..4).map(|k| (corners[k], corners[(k + 1) % 4]));
+    let inside = |p: Point| edges().all(|(q, r)| side(q, r, p) >= 0.);
+    if inside(a) || inside(b) {
+        return 0.;
+    }
+    for (p, q) in edges() {
+        if side(a, b, p) * side(a, b, q) <= 0. && side(p, q, a) * side(p, q, b) <= 0. {
+            return 0.;
+        }
+    }
+    edges()
+        .flat_map(|(p, q)| {
+            [
+                to_segment(p, a, b),
+                to_segment(a, p, q),
+                to_segment(b, p, q),
+            ]
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 struct Geometry<'a> {
     plan: &'a FacingPlan,
     radius: f64,
+    /// The stock's bounding box in row space (the stock itself along an
+    /// axis).
     stock_lo: Point,
     stock_hi: Point,
+    /// At a pass angle along neither axis: the stock and the plain facing's
+    /// outline (the stock grown by as much as the rows overrun it) in row
+    /// space, counter-clockwise.
+    angled: Option<Angled>,
+}
+struct Angled {
+    stock: [Point; 4],
+    outline: [Point; 4],
 }
 impl Geometry<'_> {
+    fn distance(&self, a: Point, b: Point) -> f64 {
+        match &self.angled {
+            None => segment_to_rectangle(a, b, self.stock_lo, self.stock_hi),
+            Some(angled) => segment_to_quad(a, b, &angled.stock),
+        }
+    }
     /// A vertical entry is allowed here: the whole cutter at least
     /// `entry_air_gap_mm` clear of the stock, as the plain facing enters.
     fn air(&self, p: Point) -> bool {
-        segment_to_rectangle(p, p, self.stock_lo, self.stock_hi)
-            >= self.radius + self.plan.op.entry_air_gap_mm
+        self.distance(p, p) >= self.radius + self.plan.op.entry_air_gap_mm
     }
     /// The whole cutter stays clear of the stock along the segment: a move
     /// along it removes nothing.
     fn clear(&self, a: Point, b: Point) -> bool {
-        segment_to_rectangle(a, b, self.stock_lo, self.stock_hi) >= self.radius
+        self.distance(a, b) >= self.radius
     }
 }
 
@@ -315,11 +401,11 @@ fn layout(
     let keep = |region: &PlanarRegion| {
         radius + 2. * (region.boundary_error_mm + tol) + REGION_CLEARANCE.max(32. * tol) + 16. * tol
     };
-    let mut centres = rectangle(
-        format!("{} cutter centres", op.id),
-        [low, bottom],
-        [high, top],
-    )
+    let name = format!("{} cutter centres", op.id);
+    let mut centres = match &geometry.angled {
+        None => rectangle(name, [low, bottom], [high, top]),
+        Some(angled) => polygon(name, angled.outline),
+    }
     .prepare(options)?;
     if let Some(contain) = &limits.contain {
         let inner = contain
@@ -358,7 +444,20 @@ fn layout(
     let edge = 4. * tol;
     let own = |s: &Stroke| {
         let on = |k: usize, v: f64| (s.a[k] - v).abs() <= edge && (s.b[k] - v).abs() <= edge;
-        s.arc.is_none() && (on(0, low) || on(0, high) || on(1, bottom) || on(1, top))
+        s.arc.is_none()
+            && match &geometry.angled {
+                None => on(0, low) || on(0, high) || on(1, bottom) || on(1, top),
+                // On a side of the rotated outline: both ends on its line.
+                Some(angled) => (0..4).any(|k| {
+                    let (p, q) = (angled.outline[k], angled.outline[(k + 1) % 4]);
+                    let length = metallic::hypot(q[0] - p[0], q[1] - p[1]);
+                    let off = |r: Point| {
+                        ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])).abs()
+                            / length
+                    };
+                    off(s.a) <= edge && off(s.b) <= edge
+                }),
+            }
     };
     // Conservative: the cutter may come over the stock somewhere along the
     // piece (its bounding box grown by the radius meets the stock).
@@ -375,6 +474,10 @@ fn layout(
             }
         };
         (0..2).all(|k| lo[k] - radius < stock_hi[k] && hi[k] + radius > stock_lo[k])
+            // At a pass angle the box test above runs on the rotated stock's
+            // box, so a straight piece also has to come within reach of the
+            // stock itself.
+            && (geometry.angled.is_none() || s.arc.is_some() || geometry.distance(s.a, s.b) < radius)
     };
 
     // Runs: maximal runs of pieces that are not the facing's own rectangle.
@@ -448,7 +551,13 @@ fn layout(
             return Err(super::PLANNING_CANCELLED.into());
         }
         let across = plan.row_across(row);
-        let y = if plan.axis == 0 { across } else { -across };
+        // Along Y the plan's coordinate across the rows is world X, row
+        // space -Y; at a pass angle it is row space Y itself.
+        let y = if plan.axis == 0 || geometry.angled.is_some() {
+            across
+        } else {
+            -across
+        };
         xs.clear();
         xs.extend(
             crossings
@@ -481,7 +590,12 @@ fn layout(
                 let (cx, i) = pair[k];
                 let (l, p, is_own) = sources[i];
                 if is_own {
-                    x[k] = if (cx - low).abs() < (cx - high).abs() {
+                    // The plain facing's row end exactly along an axis; at a
+                    // pass angle the crossing with the outline, which keeps
+                    // the whole overrun from the stock.
+                    x[k] = if geometry.angled.is_some() {
+                        cx
+                    } else if (cx - low).abs() < (cx - high).abs() {
                         low
                     } else {
                         high
@@ -586,10 +700,11 @@ enum At {
 }
 impl<C: CancelSignal> Builder<'_, C> {
     fn world_curve(&self, curve: &Curve) -> Curve {
-        if self.plan.axis == 0 {
+        let frame = Frame::of(self.plan);
+        if matches!(frame, Frame::World) {
             return curve.clone();
         }
-        let world = |[along, cross, z]: Vec3| [-cross, along, z];
+        let world = |p: Vec3| frame.to_world(p);
         match *curve {
             Curve::Line { start, end } => Curve::Line {
                 start: world(start),
@@ -1259,38 +1374,65 @@ pub(super) fn route(
     let op = &plan.op;
     let tol = op.tolerance_mm;
     let spec = &plan.spec;
-    let [low, high] = if plan.axis == 0 {
-        [spec.min_mm, spec.max_mm]
-    } else {
-        [
-            to_row_space([spec.max_mm[0], spec.min_mm[1], spec.min_mm[2]]),
-            to_row_space([spec.min_mm[0], spec.max_mm[1], spec.max_mm[2]]),
-        ]
+    let frame = Frame::of(plan);
+    let corners = |grow: f64| {
+        let (lo, hi) = (
+            [spec.min_mm[0] - grow, spec.min_mm[1] - grow],
+            [spec.max_mm[0] + grow, spec.max_mm[1] + grow],
+        );
+        [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]].map(|c| frame.point(c))
+    };
+    let (stock_lo, stock_hi, angled) = match frame {
+        Frame::World => (
+            [spec.min_mm[0], spec.min_mm[1]],
+            [spec.max_mm[0], spec.max_mm[1]],
+            None,
+        ),
+        Frame::Quarter => {
+            let (lo, hi) = (
+                frame.to_rows([spec.max_mm[0], spec.min_mm[1], spec.min_mm[2]]),
+                frame.to_rows([spec.min_mm[0], spec.max_mm[1], spec.max_mm[2]]),
+            );
+            ([lo[0], lo[1]], [hi[0], hi[1]], None)
+        }
+        Frame::Angle { .. } => {
+            let stock = corners(0.);
+            let mut lo = [f64::INFINITY; 2];
+            let mut hi = [f64::NEG_INFINITY; 2];
+            for c in stock {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(c[k]);
+                    hi[k] = hi[k].max(c[k]);
+                }
+            }
+            // The plain facing's rows overrun the stock by the radius, the
+            // air gap and its guard, along an axis as at an angle.
+            let overrun = radius + op.entry_air_gap_mm + 16. * tol;
+            let outline = corners(overrun);
+            (lo, hi, Some(Angled { stock, outline }))
+        }
     };
     let geometry = Geometry {
         plan,
         radius,
-        stock_lo: [low[0], low[1]],
-        stock_hi: [high[0], high[1]],
+        stock_lo,
+        stock_hi,
+        angled,
     };
     let h = plan.heights;
-    let initial = if plan.axis == 0 {
-        plan.initial
-    } else {
-        to_row_space(plan.initial)
-    };
+    let initial = frame.to_rows(plan.initial);
     let prepared = PreparedLimits::new(limits, radius, tol)?;
-    let rows_limits = if plan.axis == 0 {
+    let rows_limits = if matches!(frame, Frame::World) {
         limits.clone()
     } else {
         Limits {
-            contain: limits.contain.clone().map(rotate_region),
+            contain: limits.contain.clone().map(|r| frame.region(r)),
             avoid: limits
                 .avoid
                 .iter()
                 .cloned()
                 .map(|mut area| {
-                    area.region = rotate_region(area.region);
+                    area.region = frame.region(area.region);
                     area
                 })
                 .collect(),
@@ -1359,11 +1501,11 @@ pub(super) fn route(
     let centres = &layouts[floor.ok_or("facing: no depth pass")?].1.centres;
     let options = ConstructionOptions { tolerance_mm: tol };
     let reach = centres.offset_prepared(-floor_radius)?.into_parts().1;
-    builder.report.unreachable_area_mm2 = rectangle(
-        format!("{} stock top", op.id),
-        builder.geometry.stock_lo,
-        builder.geometry.stock_hi,
-    )
+    let name = format!("{} stock top", op.id);
+    builder.report.unreachable_area_mm2 = match &builder.geometry.angled {
+        None => rectangle(name, builder.geometry.stock_lo, builder.geometry.stock_hi),
+        Some(angled) => polygon(name, angled.stock),
+    }
     .prepare(options)?
     .boolean_prepared(&reach, Boolean::Difference)?
     .region()

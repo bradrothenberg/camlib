@@ -137,6 +137,8 @@ pub struct FacingPlan {
     /// Rows at a pass angle along neither axis: each row's start and end, in
     /// the direction it is cut (#618). None for rows along X or Y.
     angled: Option<Vec<[[f64; 2]; 2]>>,
+    /// That pass angle in radians within (0, pi); None for rows along X or Y.
+    angle: Option<f64>,
     first_row: f64,
     last_row: f64,
     /// The radius the cutter cuts the floor to.
@@ -633,6 +635,7 @@ impl FacingPlan {
             low,
             high,
             angled,
+            angle,
             first_row,
             last_row,
             floor_radius: floor_r,
@@ -660,8 +663,8 @@ impl FacingPlan {
     /// (`around`): stopped where the limits stop the cutter, linked at depth
     /// where a proven link exists, and finished by a pass along each limit's
     /// edge, every entry a vertical descent with the whole cutter
-    /// `entry_air_gap_mm` clear of the stock. Both explicit axes use zigzag
-    /// links. One-way facing can leave stretches without an entry and is
+    /// `entry_air_gap_mm` clear of the stock. Both explicit axes and any pass
+    /// angle (#631) use zigzag links. One-way facing can leave stretches without an entry and is
     /// refused by name where the limits reach the cut.
     fn prepare_limited(
         op: FacingOperation,
@@ -688,12 +691,6 @@ impl FacingPlan {
         let r = assembly.cutter.diameter_mm / 2.;
         if reaching.is_empty() || plan.proven_within(&reaching, r, cancel)? {
             return Ok(plan);
-        }
-        if plan.angled.is_some() {
-            return Err(format!(
-                "facing {}: limits reach the passes, and facing round limits plans its rows along X or Y; set pass_angle_deg to 0 or 90 (or axis), or keep the limits clear of the facing",
-                op.id
-            ));
         }
         if op.axis == TraverseAxis::Auto || op.auto_rapid_mm_min.is_some() {
             return Err("automatic facing axis is unavailable with in-plane limits; choose an explicit axis without auto_rapid_mm_min".into());

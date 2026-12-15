@@ -128,8 +128,13 @@ rows then cut conventional and reversed rows climb, as along X.
   the same clearance.
 - The rows cover the stock's extent across them, with `edge_overlap_mm` at
   both ends, as along an axis.
-- Limits that reach the passes are refused at an angle, because facing round
-  limits plans along X or Y. `axis="auto"` with an angle is refused too.
+- Limits that reach the passes are planned round at an angle as along an
+  axis (#631): the rows are laid out in a frame turned to the angle, stopped
+  where the limits stop the cutter, linked at depth where a link is proven,
+  and finished by a pass along each limit's edge. Each row's end away from
+  the limits is where it crosses the stock grown by the cutter radius, the
+  air gap and the guard with square corners, as the rows along an axis end.
+  `axis="auto"` with an angle is refused.
 - The report gives `pass_angle_deg`.
 
 `axis="auto"` compares the complete existing X and Y routes (including entry,
