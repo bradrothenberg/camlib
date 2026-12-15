@@ -254,14 +254,16 @@ mod spacing_tests {
             surface_error_mm: 0.,
             source: serde_json::Value::Null,
         };
-        let rows = slope_raster_coordinates(&mesh, [0., 1.], 0., 20., 1., 1., 1e-5, &cancel).unwrap();
+        let rows =
+            slope_raster_coordinates(&mesh, [0., 1.], 0., 20., 1., 1., 1e-5, &cancel).unwrap();
         assert_eq!(&rows[..2], &[0., 1.]);
         assert_eq!(rows.last(), Some(&20.));
         let narrow = 1. / 2f64.sqrt();
         for pair in rows.windows(2).filter(|pair| pair[0] >= 8.) {
             assert!(pair[1] - pair[0] <= narrow + 1e-12, "{pair:?}");
         }
-        let along = slope_raster_coordinates(&mesh, [1., 0.], 0., 2., 1., 1., 1e-5, &cancel).unwrap();
+        let along =
+            slope_raster_coordinates(&mesh, [1., 0.], 0., 2., 1., 1., 1e-5, &cancel).unwrap();
         assert_eq!(along, vec![0., 1., 2.]);
     }
 }
