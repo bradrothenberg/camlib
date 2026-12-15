@@ -2819,6 +2819,10 @@ fn a_tiny_ramp_descent_streams_finite_moves() {
 /// centred (12, 8) on a flat base at z 4 covering the 24 x 16 stock,
 /// triangulated on a 0.25 mm XY grid.
 fn cone_on_a_base() -> SurfaceMesh {
+    mesh(cone_triangles())
+}
+/// The cone on its base sampled on a 0.25 mm grid (`cone_on_a_base`).
+fn cone_triangles() -> Vec<[[f64; 3]; 3]> {
     let z = |x: f64, y: f64| (10. - (x - 12.).hypot(y - 8.)).clamp(4., 9.);
     let mut triangles = vec![];
     for i in 0..96 {
@@ -2831,7 +2835,7 @@ fn cone_on_a_base() -> SurfaceMesh {
             triangles.push([p(i, j), p(i + 1, j + 1), p(i, j + 1)]);
         }
     }
-    mesh(triangles)
+    triangles
 }
 #[test]
 fn a_bottom_level_on_the_floor_finishes_the_walls_feet_within_the_scallop_bound() {
@@ -3182,6 +3186,27 @@ fn cone_run(radial: f64, axial: Option<f64>) -> ConeRun {
         ),
     )
 }
+/// The furthest the cone's mesh departs from the analytic cone over the
+/// triangles wholly on its 45-degree wall, sampled across each triangle.
+fn mesh_departure_on_the_wall() -> f64 {
+    let rho = |p: [f64; 3]| (p[0] - 12.).hypot(p[1] - 8.);
+    let mut most = 0f64;
+    for t in cone_triangles() {
+        if !t.iter().all(|p| (1.25..5.75).contains(&rho(*p))) {
+            continue;
+        }
+        for i in 0..=8 {
+            for j in 0..=8 - i {
+                let (a, b) = (i as f64 / 8., j as f64 / 8.);
+                let p: [f64; 3] = std::array::from_fn(|k| {
+                    t[0][k] + a * (t[1][k] - t[0][k]) + b * (t[2][k] - t[0][k])
+                });
+                most = most.max(cone_distance(p));
+            }
+        }
+    }
+    most
+}
 /// INDEPENDENT of the planner: the distance from a point to the cone on its
 /// base, from its analytic profile (radius from the axis at X12 Y8 against
 /// height: the flat top Z9 out to 1, the 45-degree cone to radius 6 at Z4,
@@ -3233,6 +3258,10 @@ fn axial_stock_sets_the_floor_level_and_every_cut_keeps_the_smaller_stock() {
         // difference vertically): measured at the cuts whose nearest part
         // point is on the wall.
         let wall = radial + (axial - radial) * std::f64::consts::FRAC_1_SQRT_2;
+        // The planner keeps its stock from the mesh, whose flat triangles
+        // lie inside the round cone: the analytic distance can be short of
+        // it by as much as the mesh departs from the cone on the wall.
+        let sagitta = mesh_departure_on_the_wall();
         let on_wall: Vec<f64> = centres
             .iter()
             .filter(|c| {
@@ -3247,7 +3276,7 @@ fn axial_stock_sets_the_floor_level_and_every_cut_keeps_the_smaller_stock() {
         assert!(on_wall.len() > 100, "{}", on_wall.len());
         for d in on_wall {
             assert!(
-                d >= wall - 1e-6 && d <= wall + 0.02,
+                d >= wall - sagitta - 1e-6 && d <= wall + 0.02,
                 "radial {radial} axial {axial}: wall stock {d}, expected {wall}"
             );
         }
