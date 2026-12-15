@@ -2120,6 +2120,12 @@ class RestRoughing(Roughing):
     rest_tolerance_mm: float = 0.01
 
 
+def _wall_passes(result):
+    value = result.pop("wall_passes")
+    if value is not None:
+        result["wall_passes"] = value.to_dict() if hasattr(value, "to_dict") else dict(value)
+
+
 @dataclass(frozen=True)
 class Pocket:
     id: str
@@ -2156,6 +2162,9 @@ class Pocket:
     # spindle, along the walls. It sets boundary_clockwise (True is
     # conventional); state one of them.
     cutting_sense: str | None = field(default=None, kw_only=True)
+    # Passes along the walls after each depth's clearing (#638): WallPasses(count, stepover_mm), the outermost first
+    # and the last at radial_allowance_mm. None: one wall pass.
+    wall_passes: WallPasses | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         # Avoid deep-copying arbitrary CAD source objects through asdict.
@@ -2177,6 +2186,7 @@ class Pocket:
         for key in ('retract_z_mm', 'feed_z_mm', 'max_stay_down_mm'):
             if result[key] is None:
                 result.pop(key)
+        _wall_passes(result)
         return result
 
 
@@ -2268,6 +2278,8 @@ class AdaptivePocket(Pocket):
             pocket.pop("entry")
         else:
             pocket["entry"] = self.entry.to_dict() if hasattr(self.entry, 'to_dict') else self.entry
+        # Refused by the planner when given: an adaptive pocket clears its own way to the walls.
+        _wall_passes(pocket)
         result = dict(
             pocket,
             kind="adaptive_pocket",

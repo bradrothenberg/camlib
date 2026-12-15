@@ -57,6 +57,7 @@ fn stock() -> StockSpec {
 }
 fn operation(r: PlanarRegion) -> PocketOperation {
     PocketOperation {
+        wall_passes: None,
         max_stay_down_mm: None,
         limits: None,
         id: "pocket-1".into(),
@@ -1108,4 +1109,115 @@ fn pocket_around_noisy_dense_island_never_enters_the_island() {
         }
     }
     assert!(cuts > 10);
+}
+
+/// #638: wall passes. One pass (or none) is today's toolpath. Three passes
+/// 0.5 mm apart with a 0.5 mm radial allowance reach the walls at three
+/// offsets, outermost first at every depth, read from the moves; the swept
+/// stock keeps the allowance on the walls, nothing beyond them is cut, and a
+/// pocket too narrow for the inset clearing is refused by name.
+#[test]
+fn wall_passes_reach_the_walls_at_each_offset_and_leave_the_allowance() {
+    let square = || PlanarRegion {
+        components: vec![Component {
+            outer: rectangle(0., 0., 20., 16.),
+            holes: vec![],
+        }],
+        ..region()
+    };
+    let mut op = operation(square());
+    op.radial_allowance_mm = 0.5;
+    let one_pass = drain(&mut plan(op.clone()));
+    let mut single = op.clone();
+    single.wall_passes = Some(camlib::contour::WallPasses {
+        count: 1,
+        stepover_mm: 0.5,
+    });
+    let mut p = plan(single);
+    assert_eq!(drain(&mut p), one_pass);
+    assert_eq!(p.report().wall_passes, None);
+
+    op.wall_passes = Some(camlib::contour::WallPasses {
+        count: 3,
+        stepover_mm: 0.5,
+    });
+    let mut p = plan(op.clone());
+    assert_eq!(p.report().wall_passes, Some(3));
+    let cancel = AtomicBool::new(false);
+    let prepared = tool().prepare().unwrap();
+    let mut material = Stock::new(stock()).unwrap();
+    let r = tool().cutter.diameter_mm / 2.;
+    // The left wall's cutter centres at each pass, outermost first.
+    let expected = [1.0, 0.5, 0.].map(|offset| r + op.radial_allowance_mm + offset);
+    let mut seen: Vec<(f64, f64)> = vec![];
+    while let Some(m) = p.next_motion_with_stock(&material, &cancel).unwrap() {
+        if m.kind == MoveKind::Cut
+            && let Curve::Line { start, end } = m.curve
+            && start[0] == end[0]
+            && (end[1] - start[1]).abs() > 1.
+            && start[0] < 10.
+        {
+            let z = start[2];
+            if !seen.iter().any(|&(x, at)| at == z && (x - start[0]).abs() < 1e-6) {
+                seen.push((start[0], z));
+            }
+        }
+        let d = material
+            .preview_sweep(&prepared, &m, 1., SweepOptions::default(), &cancel)
+            .unwrap();
+        material.apply_delta(&d).unwrap();
+    }
+    let depths: BTreeSet<_> = seen.iter().map(|&(_, z)| z.to_bits()).collect();
+    assert_eq!(depths.len(), p.report().depth_passes, "{seen:?}");
+    for z in depths {
+        let at: Vec<f64> = seen
+            .iter()
+            .filter(|s| s.1.to_bits() == z)
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(at.len(), 3, "{seen:?}");
+        for (x, want) in at.iter().zip(expected) {
+            // The construction's 16-tolerance guard and nothing else.
+            assert!((x - want).abs() < 1e-3, "{at:?} vs {expected:?}");
+        }
+    }
+    // The swept stock, away from the pocket's corners (a round cutter leaves
+    // them): within the allowance of a wall the stock stands, beyond it the
+    // floor is cut, and outside the walls nothing is cut.
+    let half = 0.5 * stock().cell_size_mm * 2f64.sqrt() + 0.01;
+    let allowance = op.radial_allowance_mm;
+    for (i, h) in material.cells().iter().enumerate() {
+        let [x, y] = material.cell_center(i).unwrap();
+        let inside = x > 0. && x < 20. && y > 0. && y < 16.;
+        let to_wall = x.min(20. - x).min(y).min(16. - y);
+        let near_corner = (x.min(20. - x) < 3.) && (y.min(16. - y) < 3.);
+        if !inside && (x < -half || x > 20. + half || y < -half || y > 16. + half) {
+            assert_eq!(h.upper_mm, 10., "cut beyond the walls at {x},{y}: {h:?}");
+        } else if inside && !near_corner && to_wall < allowance - half {
+            assert_eq!(h.upper_mm, 10., "the allowance cut at {x},{y}: {h:?}");
+        } else if inside && !near_corner && to_wall > allowance + half {
+            assert!(h.upper_mm <= 3. + 0.011, "stock left at {x},{y}: {h:?}");
+        }
+    }
+
+    // Too narrow: centres 1.4 mm wide, a clearing inset 1.6 mm.
+    let mut narrow = operation(PlanarRegion {
+        components: vec![Component {
+            outer: rectangle(0., 0., 6., 16.),
+            holes: vec![],
+        }],
+        ..region()
+    });
+    narrow.radial_allowance_mm = 0.3;
+    narrow.wall_passes = Some(camlib::contour::WallPasses {
+        count: 3,
+        stepover_mm: 0.8,
+    });
+    let error = PocketPlan::prepare(narrow, &tool(), &stock(), [0., 0., 12.], 1, &cancel)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("wall_passes leave no room to clear"),
+        "{error}"
+    );
 }

@@ -356,3 +356,23 @@ class WallPassesOption(unittest.TestCase):
         self.assertEqual(WallPasses(3, 0.5).to_dict(), {'count': 3, 'stepover_mm': 0.5})
         with self.assertRaisesRegex(ValueError, 'positive integer'):
             WallPasses(0, 0.5).to_dict()
+
+
+class PocketWallPasses(unittest.TestCase):
+    """#638: Pocket's wall passes reach the engine only when given, as Contour's do."""
+
+    def pocket(self, **parameters):
+        # Only the serialized operation is checked: the region is not read.
+        return Pocket('pocket', tool(), {}, 8, 4, 2, 1.5, 12, **CUTTING, **parameters)
+
+    def test_wall_passes_are_sent_when_given(self):
+        from camlib.operations import AdaptivePocket, RestPocket, WallPasses
+
+        self.assertNotIn('wall_passes', self.pocket().to_dict())
+        self.assertEqual(
+            self.pocket(wall_passes=WallPasses(3, 0.5)).to_dict()['wall_passes'], {'count': 3, 'stepover_mm': 0.5}
+        )
+        rest = RestPocket('rest', tool(), {}, 8, 4, 2, 1.5, 12, **CUTTING, wall_passes=WallPasses(2, 0.4))
+        self.assertEqual(rest.to_dict()['wall_passes'], {'count': 2, 'stepover_mm': 0.4})
+        adaptive = AdaptivePocket('ad', tool(), {}, 8, 4, 2, 1.5, 12, **CUTTING)
+        self.assertNotIn('wall_passes', adaptive.to_dict())

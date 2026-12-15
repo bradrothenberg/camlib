@@ -14,6 +14,7 @@ fn fixture() -> StreamManifest {
 }
 fn operation(top: f64, adaptive: bool) -> Operation {
     let pocket = PocketOperation {
+        wall_passes: None,
         max_stay_down_mm: None,
         limits: None,
         id: "pocket-after-facing".into(),

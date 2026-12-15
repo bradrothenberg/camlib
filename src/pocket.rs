@@ -273,6 +273,13 @@ pub struct PocketOperation {
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
+    /// Passes along the walls after each depth's clearing (#638), as
+    /// established CAM's finishing passes: `count` passes `stepover_mm`
+    /// apart, the outermost first and the last at the radial allowance. The
+    /// clearing then stops `count - 1` stepovers short of the last pass.
+    /// None or one pass: the single wall pass at the radial allowance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_passes: Option<crate::contour::WallPasses>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -582,6 +589,9 @@ pub struct PocketReport {
     pub rest_through_generation: Option<u64>,
     pub rest_merged_pieces: u64,
     pub rest_long_links: u64,
+    /// Passes along the walls at each depth, when more than one (#638).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_passes: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1807,19 +1817,104 @@ impl PocketPlan {
         if cancel.is_cancelled() {
             return Err("pocket planning cancelled".into());
         }
-        let mut boundaries = Vec::new();
-        for c in &center.definition().components {
-            for b in std::iter::once(&c.outer).chain(&c.holes) {
-                let mut segments = Stroke::from_boundary(b);
-                // Prepared filled regions normalize outer loops CCW and holes
-                // CW. Reverse both so material-side boundary finishing changes
-                // direction while the interior raster remains bidirectional.
-                if op.boundary_clockwise == Some(true) {
-                    segments = segments.into_iter().rev().map(Stroke::reversed).collect();
+        // Wall passes (#638): the offsets of the passes before the last, from
+        // the radial allowance, outermost first.
+        let wall_offsets: Vec<f64> = match op.wall_passes {
+            None => vec![],
+            Some(w) => {
+                if !(1..=64).contains(&w.count) {
+                    return Err(format!(
+                        "pocket {}: wall_passes count {} must be 1 to 64",
+                        op.id, w.count
+                    ));
                 }
-                boundaries.extend(segments);
+                if w.count > 1
+                    && !(w.stepover_mm.is_finite()
+                        && w.stepover_mm > 16. * op.tolerance_mm
+                        && w.stepover_mm <= cutter.diameter_mm)
+                {
+                    return Err(format!(
+                        "pocket {}: wall_passes stepover_mm {} must be positive and at most the cutter diameter {}",
+                        op.id, w.stepover_mm, cutter.diameter_mm
+                    ));
+                }
+                (1..w.count)
+                    .rev()
+                    .map(|k| k as f64 * w.stepover_mm)
+                    .collect()
+            }
+        };
+        if !wall_offsets.is_empty() && !matches!(mode, GuideMode::Raster(None)) {
+            return Err(format!(
+                "pocket {}: wall_passes are planned by Pocket and RestPocket; this operation clears its own way, so leave them out",
+                op.id
+            ));
+        }
+        // The cutter centres at each earlier pass, outermost first: the first
+        // is what the clearing fills.
+        let mut insets = Vec::with_capacity(wall_offsets.len());
+        for &offset in &wall_offsets {
+            let inset = source.cutter_region(
+                radius,
+                op.radial_allowance_mm + offset + 16. * op.tolerance_mm,
+            )?;
+            insets.push(inset.region.prepare(options)?);
+        }
+        if let Some(clearing) = insets.first() {
+            // Every part of the pocket keeps somewhere to clear: a part
+            // narrower than the inset would get only its wall passes.
+            for c in &center.definition().components {
+                if cancel.is_cancelled() {
+                    return Err("pocket planning cancelled".into());
+                }
+                let mut alone = center.definition().clone();
+                alone.components = vec![c.clone()];
+                let kept = alone
+                    .prepare(options)?
+                    .boolean_prepared(clearing, Boolean::Intersection)?;
+                if kept.region().summary().area_mm2 <= 0. {
+                    return Err(format!(
+                        "pocket {}: wall_passes leave no room to clear part of the pocket: {} passes {} mm apart keep the clearing {} mm further from the walls than the last pass, and the cutter fits nowhere there; use fewer passes or a smaller stepover",
+                        op.id,
+                        wall_offsets.len() + 1,
+                        op.wall_passes.map_or(0., |w| w.stepover_mm),
+                        wall_offsets[0]
+                    ));
+                }
             }
         }
+        // The loops of a region's cutter-centre boundary.
+        let loops = |region: &PreparedRegion| -> Vec<Vec<Stroke>> {
+            let mut out = Vec::new();
+            for c in &region.definition().components {
+                for b in std::iter::once(&c.outer).chain(&c.holes) {
+                    let mut segments = Stroke::from_boundary(b);
+                    // Prepared filled regions normalize outer loops CCW and
+                    // holes CW. Reverse both so material-side boundary
+                    // finishing changes direction while the interior raster
+                    // remains bidirectional.
+                    if op.boundary_clockwise == Some(true) {
+                        segments = segments.into_iter().rev().map(Stroke::reversed).collect();
+                    }
+                    if !segments.is_empty() {
+                        out.push(segments);
+                    }
+                }
+            }
+            out
+        };
+        let boundaries: Vec<Stroke> = loops(insets.first().unwrap_or(&center))
+            .into_iter()
+            .flatten()
+            .collect();
+        // The later wall passes, each loop started where it comes nearest
+        // the end of the cut before it, so the step between passes is short.
+        let finishing: Vec<Vec<Vec<Stroke>>> = insets
+            .iter()
+            .skip(1)
+            .chain((!insets.is_empty()).then_some(&center))
+            .map(loops)
+            .collect();
         let (strokes, raster_strokes, offset_report) =
             if let GuideMode::Offset { coverage_margin_mm } = mode {
                 let (strokes, report) =
@@ -1885,6 +1980,23 @@ impl PocketPlan {
                 }
                 let raster_strokes = strokes.len();
                 strokes.extend(boundaries);
+                for mut pending in finishing {
+                    while !pending.is_empty() {
+                        let from = strokes.last().map_or(pending[0][0].a, |s| s.b);
+                        let mut best = (f64::INFINITY, 0, 0);
+                        for (l, pieces) in pending.iter().enumerate() {
+                            for (v, piece) in pieces.iter().enumerate() {
+                                let d = norm(from, piece.a);
+                                if d < best.0 {
+                                    best = (d, l, v);
+                                }
+                            }
+                        }
+                        let mut pieces = pending.swap_remove(best.1);
+                        pieces.rotate_left(best.2);
+                        strokes.extend(pieces);
+                    }
+                }
                 (strokes, raster_strokes, None)
             };
         let mut diagnostics = construction.diagnostics;
@@ -1894,6 +2006,14 @@ impl PocketPlan {
             } else {
                 format!("boundary finish outer loops clockwise={clockwise}, holes opposite; interior raster remains bidirectional")
             });
+        }
+        if let Some(w) = op.wall_passes.filter(|w| w.count > 1) {
+            diagnostics.push(format!(
+                "wall passes: {} at each depth, {} mm apart, after the clearing, which stops {} mm short of the last",
+                w.count,
+                w.stepover_mm,
+                (w.count - 1) as f64 * w.stepover_mm
+            ));
         }
         if simplified_segments < original_segments {
             diagnostics.push(format!("collapsed exact collinear subdivisions: {original_segments} -> {simplified_segments} source segments; original manifest/source retained"));
@@ -1940,6 +2060,7 @@ impl PocketPlan {
             rest_through_generation: None,
             rest_merged_pieces: 0,
             rest_long_links: 0,
+            wall_passes: op.wall_passes.map(|w| w.count).filter(|c| *c > 1),
             depth_passes: passes,
             target_z_mm: target,
             xy_strokes: strokes.len(),

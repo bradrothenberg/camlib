@@ -1510,6 +1510,7 @@ impl RoughingPlan {
             RoughingClearing::Adaptive { .. } => r,
         };
         let template = PocketOperation {
+            wall_passes: None,
             max_stay_down_mm: None,
             limits: op.limits.clone(),
             id: op.id.clone(),
@@ -1784,6 +1785,7 @@ impl RoughingPlan {
                                 RoughingClearing::Adaptive { .. } => r,
                             };
                             let pocket = PocketOperation {
+                                wall_passes: None,
                                 max_stay_down_mm: None,
                                 limits: op.limits.clone(),
                                 id: op.id.clone(),

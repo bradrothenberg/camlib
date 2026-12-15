@@ -212,6 +212,20 @@ guide coverage cannot establish a flat floor. Adaptive clearing refuses
 these tools. Contour supports exterior air entry without tabs.
 
 - Allowances: `radial_allowance_mm`, `bottom_allowance_mm` leave stock on walls/floor.
+- Wall passes: `wall_passes=WallPasses(count, stepover_mm)` (#638), as on
+  Contour, cuts `count` passes along the walls at every depth after that
+  depth's clearing, `stepover_mm` apart, the outermost first and the last at
+  `radial_allowance_mm`, to take the wall in light, even cuts. The clearing
+  then stops `(count - 1) × stepover_mm` further from the walls. Each later
+  pass starts where it comes nearest the end of the one before. The step
+  between passes stays at depth only when it is short (at most four
+  `stepover_mm`) and proven to keep the cutter off the walls; otherwise the
+  tool leaves and enters again as between any other cuts. A pocket, or part
+  of one, too narrow for the inset clearing is refused by name. Every pass
+  keeps to the walls' check below. `count` is 1 to 64, and `stepover_mm` is
+  at most the cutter diameter. None, or one pass, gives the single wall pass.
+  The report gives `wall_passes` when there is more than one. `AdaptivePocket`
+  refuses them, because it clears its own way to the walls.
 - Direction: wall passes are climb milled with a clockwise spindle (pocket walls
   counter-clockwise, islands clockwise); `cutting_sense="conventional"` (or
   the engine's `boundary_clockwise=True`) reverses them. The interior raster
