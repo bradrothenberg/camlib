@@ -4,19 +4,19 @@
     "scallop": {
       "air_cut_mm": 426.921,
       "cut_mm": 1209.396,
-      "cycle_seconds_exact_stop": 247.383,
-      "cycle_seconds_tangent": 228.145,
+      "cycle_seconds_exact_stop": 247.387,
+      "cycle_seconds_tangent": 228.148,
       "link_mm": 0.0,
       "moves": 3502,
       "plunges": 606,
-      "rapid_mm": 412.786,
+      "rapid_mm": 412.328,
       "removed_mm3": 23.015,
       "retracts": 55
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 247.383,
-    "cycle_seconds_tangent": 228.145,
+    "cycle_seconds_exact_stop": 247.387,
+    "cycle_seconds_tangent": 228.148,
     "material": {
       "leftover_mm3": [
         0.0,
