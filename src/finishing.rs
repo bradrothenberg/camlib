@@ -2035,10 +2035,12 @@ impl ParallelPlan {
         } else {
             axial - op.stock_to_leave_mm
         };
-        // A centre moved down by d is at most d nearer the part: lowered
-        // (less axial than radial stock), the clearance proofs keep the
-        // smaller stock.
-        let protected = inflated - op.safety_margin_mm + guard - (-shift).max(0.);
+        // Every clearance and accuracy proof runs on the path before the
+        // shift (`clear`, `path_excess`): the emitted path is that proven
+        // path translated by `shift`. A centre moved by d is at most d nearer
+        // the part, so lowered (less axial than radial stock) it still
+        // keeps the axial stock from it.
+        let protected = inflated - op.safety_margin_mm + guard;
         let low = spec.min_mm[axis] - inflated - op.entry_air_gap_mm - guard;
         let high = spec.max_mm[axis] + inflated + op.entry_air_gap_mm + guard;
         // Include all protected geometry in entry reach, not just stock bounds.
@@ -2493,9 +2495,15 @@ impl ParallelPlan {
                 }
                 Ok(f.clear(a, b))
             }
-            None => self
-                .surface
-                .segment_clear(a, b, self.protected, work, cancel),
+            // Proven on the path before its shift to the axial stock (#618),
+            // exactly as without one: the moved path is that one translated.
+            None => self.surface.segment_clear(
+                [a[0], a[1], a[2] - self.shift],
+                [b[0], b[1], b[2] - self.shift],
+                self.protected,
+                work,
+                cancel,
+            ),
         }
     }
     /// The reference height at the chord's middle, and the chord's excess

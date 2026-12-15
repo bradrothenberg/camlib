@@ -1963,9 +1963,10 @@ and radial stock to leave.
 - **Ball:** the ball rests on the part offset by the radial stock, then stands
   the difference higher, or lower. A wall keeps the radial stock, a floor the
   axial, and a plane at angle θ keeps radial + (axial − radial)·cos θ.
-- **Proofs:** a centre moved down by d is at most d nearer the part. Lowered,
-  the clearance proofs therefore keep the smaller stock; raised, nothing comes
-  nearer.
+- **Proofs:** every clearance and accuracy proof runs on the path at the
+  radial stock, exactly as without the option. The path cut is that proven
+  path moved up or down by the difference. A centre moved by d is at most d
+  nearer the part, so a lowered path still keeps the axial stock.
 - **Flat and bull nose:** their radius and corner grow by the radial stock, and
   their tip lifts by the axial.
 - Air omission and rest finishing measure heights with the axial stock.
