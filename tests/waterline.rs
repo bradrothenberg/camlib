@@ -3264,14 +3264,18 @@ fn axial_stock_sets_the_floor_level_and_every_cut_keeps_the_smaller_stock() {
         let sagitta = mesh_departure_on_the_wall();
         let on_wall: Vec<f64> = centres
             .iter()
-            .filter(|c| {
-                // The normal from the centre lands on the wall's middle: its
-                // foot along the profile from (1, 9) to (6, 4), as a fraction.
+            .filter_map(|c| {
+                // The normal from the centre lands on the wall's middle (its
+                // foot along the profile from (1, 9) to (6, 4), as a
+                // fraction), and the wall is the nearest part of the cone:
+                // a foot level's centre over the wall's lower end is nearer
+                // the base, whose stock is the axial one.
                 let rho = (c[0] - 12.).hypot(c[1] - 8.);
                 let t = ((rho - 1.) - (c[2] - 9.)) / 10.;
-                (0.1..0.9).contains(&t)
+                let to_wall = (rho + c[2] - 10.) * std::f64::consts::FRAC_1_SQRT_2;
+                ((0.1..0.9).contains(&t) && cone_distance(*c) >= to_wall - 1e-12)
+                    .then_some(to_wall - 2.)
             })
-            .map(|c| cone_distance(*c) - 2.)
             .collect();
         assert!(on_wall.len() > 100, "{}", on_wall.len());
         for d in on_wall {
