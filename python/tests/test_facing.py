@@ -358,3 +358,16 @@ class FacingFloorStockTest(unittest.TestCase):
         left = replace(facing, bottom_allowance_mm=0.3).to_dict()
         self.assertEqual(left["bottom_allowance_mm"], 0.3)
         self.assertEqual(left["floor_z_mm"], facing.floor_z_mm)
+
+
+class FacingPassAngleTest(unittest.TestCase):
+    """#618: the pass angle reaches the engine only when given; cutting_sense follows the side angled rows step to."""
+
+    def test_pass_angle_is_sent_when_given_and_sets_the_climb_direction(self):
+        facing = example().facing_job()["operations"][0]
+        self.assertNotIn("pass_angle_deg", facing.to_dict())
+        angled = replace(facing, pass_angle_deg=30, mode="one_way", cutting_sense="climb").to_dict()
+        self.assertEqual(angled["pass_angle_deg"], 30)
+        self.assertTrue(angled["reverse"])
+        along_y = replace(facing, pass_angle_deg=90, mode="one_way", cutting_sense="climb").to_dict()
+        self.assertFalse(along_y["reverse"])

@@ -1668,13 +1668,18 @@ class Facing:
     # Floor stock to leave (#618): the passes face down to this far above
     # floor_z_mm, for a finish pass afterwards. None leaves none.
     bottom_allowance_mm: float | None = field(default=None, kw_only=True)
+    # Pass angle in degrees from +X (#618), in place of axis: 0/180 is axis 'x' and 90/270 axis 'y', exactly;
+    # any other angle runs the rows along it and steps them toward the angle plus 90 degrees.
+    pass_angle_deg: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         sense = result.pop("cutting_sense")
-        result["reverse"] = _rows_reverse(sense, self.axis, self.mode == "one_way", self.reverse, "mode='one_way'")
+        result["reverse"] = _rows_reverse(
+            sense, self.axis, self.mode == "one_way", self.reverse, "mode='one_way'", self.pass_angle_deg
+        )
         result.update(kind="facing", tool=getattr(self.tool, "id", self.tool))
-        for key in ('retract_z_mm', 'feed_z_mm', 'auto_rapid_mm_min', 'bottom_allowance_mm'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'auto_rapid_mm_min', 'bottom_allowance_mm', 'pass_angle_deg'):
             if result[key] is None:
                 result.pop(key)
         return result

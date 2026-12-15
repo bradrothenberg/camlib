@@ -60,7 +60,7 @@ fn pass_angle<G>(op: &mut ParallelOperation<G>) -> Result<Option<f64>, String> {
 /// Where the line `c * normal + t * u` crosses the stock grown by `radius`
 /// (a rectangle with rounded corners): its `t` range, or None if it misses.
 /// The shape is convex, so the range is the hull of its pieces' ranges.
-fn rounded_chord(
+pub(crate) fn rounded_chord(
     spec: &StockSpec,
     radius: f64,
     u: [f64; 2],

@@ -115,6 +115,23 @@ Stepdowns, the cutting-length check and the limits all use that raised floor.
 The report's `target_z_mm` is the raised floor, and `bottom_allowance_mm`
 repeats the allowance. None or 0 leaves no floor stock.
 
+`pass_angle_deg` (#618) sets the rows' angle in degrees from +X, in place of
+`axis`. 0 and 180 are `axis="x"`, and 90 and 270 are `axis="y"`, planned exactly
+as those. Any other angle runs the rows along it, taken in 0..180, and steps
+them toward the angle plus 90 degrees, as Parallel's angled rows do. One-way
+rows then cut conventional and reversed rows climb, as along X.
+- Each row spans its line's chord across the stock grown by the cutter radius
+  plus `entry_air_gap_mm`, so it enters and leaves with the whole cutter that
+  far off the stock, as along an axis.
+- Two zigzag rows that meet on one side both run out to the furthest the
+  grown stock reaches between them. The side link between them then keeps
+  the same clearance.
+- The rows cover the stock's extent across them, with `edge_overlap_mm` at
+  both ends, as along an axis.
+- Limits that reach the passes are refused at an angle, because facing round
+  limits plans along X or Y. `axis="auto"` with an angle is refused too.
+- The report gives `pass_angle_deg`.
+
 `axis="auto"` compares the complete existing X and Y routes (including entry,
 retracts, overtravel and returns). Declare a positive `auto_rapid_mm_min` for
 scoring rapids. The report gives the selected `axis` and `auto_axis_seconds`

@@ -766,3 +766,91 @@ fn bottom_allowance_faces_that_far_above_the_floor() {
     let negative = refused(-0.1);
     assert!(negative.contains("must be a positive finite number"), "{negative}");
 }
+
+/// The distance from `p` to the stock rectangle in XY (0 inside it).
+fn off_stock(spec: &StockSpec, p: [f64; 3]) -> f64 {
+    let dx = (spec.min_mm[0] - p[0]).max(p[0] - spec.max_mm[0]).max(0.);
+    let dy = (spec.min_mm[1] - p[1]).max(p[1] - spec.max_mm[1]).max(0.);
+    dx.hypot(dy)
+}
+
+/// #618: pass angle. 0, 180 and 90 plan exactly as axis x and y. At 30 degrees, zigzag and one-way, read from the
+/// motions alone: every row runs along the angle, every plunge and every side link keeps the whole cutter at least the
+/// entry air gap off the stock, and the stock is faced flat to the floor, read from the swept stock cells.
+#[test]
+fn pass_angle_rows_run_along_it_enter_off_the_stock_and_face_it_flat() {
+    let cancel = AtomicBool::new(false);
+    let m = fixture();
+    let spec = m.stock.height().unwrap().clone();
+    let motions = |op: FacingOperation| {
+        let mut p = plan(op, &m);
+        let mut stock = Stock::new(spec.clone()).unwrap();
+        let mut out = vec![];
+        let mut error = 0f64;
+        while let Some(motion) = p.next_motion_with_stock(&stock, &cancel).unwrap() {
+            error = error.max(commit(&mut stock, &motion, &m));
+            out.push(motion);
+        }
+        (out, stock, error, p.report().pass_angle_deg)
+    };
+    for (degrees, axis) in [(0., TraverseAxis::X), (180., TraverseAxis::X), (90., TraverseAxis::Y)] {
+        let mut angled = operation();
+        angled.pass_angle_deg = Some(degrees);
+        let mut plain = operation();
+        plain.axis = axis;
+        let (a, _, _, reported) = motions(angled);
+        let (b, _, _, _) = motions(plain);
+        assert_eq!(reported, None);
+        assert_eq!(a.len(), b.len());
+        for (p, q) in a.iter().zip(&b) {
+            assert_eq!((p.kind, p.curve.start(), p.curve.end()), (q.kind, q.curve.start(), q.curve.end()));
+        }
+    }
+    let a = 30f64.to_radians();
+    let n = [-a.sin(), a.cos()];
+    let r = m.tools[0].cutter.diameter_mm / 2.;
+    for mode in [FacingMode::Zigzag, FacingMode::OneWay] {
+        let mut op = operation();
+        op.pass_angle_deg = Some(30.);
+        op.mode = mode;
+        let clear = r + op.entry_air_gap_mm;
+        let floor = op.floor_z_mm;
+        let (moves, stock, error, reported) = motions(op);
+        assert!((reported.unwrap() - 30.).abs() < 1e-9);
+        let mut rows = 0;
+        for motion in &moves {
+            let (p, q) = (motion.curve.start(), motion.curve.end());
+            match motion.kind {
+                MoveKind::Cut => {
+                    rows += 1;
+                    let d = [q[0] - p[0], q[1] - p[1]];
+                    assert!((d[0] * n[0] + d[1] * n[1]).abs() < 1e-9, "a row leaves its line: {motion:?}");
+                    assert!(off_stock(&spec, p) >= clear - 1e-9 && off_stock(&spec, q) >= clear - 1e-9);
+                }
+                MoveKind::Plunge => assert!(off_stock(&spec, q) >= clear - 1e-9, "plunge beside the stock: {motion:?}"),
+                MoveKind::Link => {
+                    assert_eq!(mode, FacingMode::Zigzag);
+                    for k in 0..=200 {
+                        let t = k as f64 / 200.;
+                        let x = [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2]];
+                        assert!(off_stock(&spec, x) >= clear - 1e-9, "a side link runs over the stock: {motion:?}");
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(rows > 2);
+        let (mut highest, mut lowest) = (f64::NEG_INFINITY, f64::INFINITY);
+        for cell in stock.cells() {
+            highest = highest.max(cell.upper_mm);
+            lowest = lowest.min(cell.lower_mm);
+        }
+        assert!(highest <= floor + error + 1e-9, "{mode:?}: a cell stands at {highest} over the floor {floor}");
+        assert!(lowest >= floor - error - 1e-9, "{mode:?}: a cell is cut to {lowest} under the floor {floor}");
+    }
+    let mut op = operation();
+    op.pass_angle_deg = Some(30.);
+    op.axis = TraverseAxis::Y;
+    let error = FacingPlan::prepare(op, &m.tools[0], &spec, m.initial_position_mm, 1, &cancel).err().unwrap();
+    assert!(error.contains("disagree"), "{error}");
+}
