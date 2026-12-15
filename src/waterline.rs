@@ -786,6 +786,12 @@ pub struct WaterlineOperation<G = SurfaceMesh> {
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
+    /// What the containment holds in (#618): the whole cutter (the default)
+    /// or the tool centre, for every cutting move (contours, ramps, leads).
+    /// The contact point is Parallel's only. Avoid areas keep the whole
+    /// cutter out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contain_by: Option<crate::finishing::ContainBy>,
     /// Descend continuously along each level's contour from the level above
     /// (the lowest level is then cut once more flat). Ball end mills: every
     /// level of an island is already reached by a ramp along its own contour
@@ -818,6 +824,7 @@ impl<G> WaterlineOperation<G> {
             entry: self.entry,
             omit_empty_cuts: self.omit_empty_cuts,
             limits: self.limits,
+            contain_by: self.contain_by,
             contour_method: self.contour_method,
             id: self.id,
             tool: self.tool,
@@ -1821,11 +1828,28 @@ impl WaterlinePlan {
             .any(|p| (0..2).any(|k| p[k] < spec.min_mm[k] || p[k] > spec.max_mm[k]));
         let limits =
             crate::finishing::slope_limits("waterline", op.slope_from_deg, op.slope_to_deg)?;
+        // What the containment holds in (#618).
+        let centred = match op.contain_by.unwrap_or_default() {
+            crate::finishing::ContainBy::Cutter => false,
+            crate::finishing::ContainBy::Center => true,
+            crate::finishing::ContainBy::Contact => {
+                return Err("waterline: contain_by contact is Parallel's (and its patterns'); a waterline contour holds in the whole cutter or the tool centre (contain_by center)".into());
+            }
+        };
+        if centred && !op.limits.as_ref().is_some_and(|l| l.contain.is_some()) {
+            return Err("waterline: contain_by center says what a containment holds in, but this operation has none: give limits with contain=, or leave contain_by out".into());
+        }
         let region_limits = op
             .limits
             .as_ref()
             .filter(|l| !l.is_empty())
-            .map(|l| crate::limits::PreparedLimits::new(l, radius, op.tolerance_mm))
+            .map(|l| {
+                if centred {
+                    crate::limits::PreparedLimits::centred(l, radius, op.tolerance_mm)
+                } else {
+                    crate::limits::PreparedLimits::new(l, radius, op.tolerance_mm)
+                }
+            })
             .transpose()?;
         let ramp_entry = match &op.entry {
             // No declared entry: ramp at 3 degrees at the declared plunge feed (#46);
@@ -2550,11 +2574,23 @@ impl WaterlinePlan {
                 profile.ramp_from = ramp_from;
                 profile.lift_split = self.lift_split.clone();
                 if let Some(limits) = self.op.limits.as_ref().filter(|l| !l.is_empty()) {
-                    profile.limits = Some(crate::limits::PreparedLimits::new(
-                        limits,
-                        self.radius,
-                        self.op.tolerance_mm,
-                    )?);
+                    // The containment holds in the tool centre with
+                    // contain_by center (#618), as on the ball's contours.
+                    profile.limits = Some(
+                        if self.op.contain_by == Some(crate::finishing::ContainBy::Center) {
+                            crate::limits::PreparedLimits::centred(
+                                limits,
+                                self.radius,
+                                self.op.tolerance_mm,
+                            )?
+                        } else {
+                            crate::limits::PreparedLimits::new(
+                                limits,
+                                self.radius,
+                                self.op.tolerance_mm,
+                            )?
+                        },
+                    );
                 }
                 self.profile = Some(profile);
                 continue;
