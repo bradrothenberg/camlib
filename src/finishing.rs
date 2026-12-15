@@ -437,7 +437,15 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// reach. Needs the stock of the preceding operations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_threshold_mm: Option<f64>,
+    /// Stock to leave on walls (radial) and, unless
+    /// `axial_stock_to_leave_mm` is given, on floors too.
     pub stock_to_leave_mm: f64,
+    /// Stock to leave on floors (axial), when it differs from the walls'
+    /// (#618). The tool rests on the part offset by `stock_to_leave_mm` and
+    /// stands this much less that (or more) higher: a wall keeps the radial
+    /// stock, a floor the axial, a slope between them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial_stock_to_leave_mm: Option<f64>,
     pub path_error_mm: f64,
     pub safety_margin_mm: f64,
     pub entry_air_gap_mm: f64,
@@ -966,6 +974,7 @@ impl<G> ParallelOperation<G> {
             slope_to_deg: self.slope_to_deg,
             rest_threshold_mm: self.rest_threshold_mm,
             stock_to_leave_mm: self.stock_to_leave_mm,
+            axial_stock_to_leave_mm: self.axial_stock_to_leave_mm,
             path_error_mm: self.path_error_mm,
             safety_margin_mm: self.safety_margin_mm,
             entry_air_gap_mm: self.entry_air_gap_mm,
@@ -1040,6 +1049,9 @@ pub struct ParallelReport {
     pub path_error_mm: f64,
     pub safety_margin_mm: f64,
     pub stock_to_leave_mm: f64,
+    /// The floor (axial) stock left, when it differs from the walls' (#618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axial_stock_to_leave_mm: Option<f64>,
     pub surface_error_mm: f64,
     /// Ball end mill: the certified bound; None for a flat end mill.
     pub max_certified_path_excess_mm: Option<f64>,
@@ -1168,6 +1180,11 @@ pub struct ParallelPlan {
     radius: f64,
     inflated: f64,
     protected: f64,
+    /// How far the ball's centre stands above its rest on the part offset
+    /// by the radial stock: axial less radial stock to leave (#618). 0 when
+    /// they agree, and for flat and bull-nose cutters (their tip's lift is
+    /// the axial stock).
+    shift: f64,
     axis: usize,
     low: f64,
     high: f64,
@@ -1426,10 +1443,13 @@ impl ParallelPlan {
                     ),
                 ),
                 (
-                    (0. ..=radius).contains(&op.stock_to_leave_mm),
+                    (0. ..=radius).contains(&op.stock_to_leave_mm)
+                        && op
+                            .axial_stock_to_leave_mm
+                            .is_none_or(|a| (0. ..=radius).contains(&a)),
                     format!(
-                        "stock_to_leave_mm {} must be between 0 and the cutter radius {radius}",
-                        op.stock_to_leave_mm
+                        "stock_to_leave_mm {} and axial_stock_to_leave_mm {:?} must be between 0 and the cutter radius {radius}",
+                        op.stock_to_leave_mm, op.axial_stock_to_leave_mm
                     ),
                 ),
                 (
@@ -1508,7 +1528,7 @@ impl ParallelPlan {
                     op.clearance_z_mm
                         > spec.max_mm[2]
                             + op.surface.surface_error_mm
-                            + op.stock_to_leave_mm
+                            + op.stock_to_leave_mm.max(op.axial_stock_to_leave_mm.unwrap_or(0.))
                             + op.safety_margin_mm
                         && op.clearance_z_mm.abs() <= 1e6,
                     format!(
@@ -1613,6 +1633,9 @@ impl ParallelPlan {
             Some(_) => cross_high - cross_low,
         };
         let inflated = radius + op.stock_to_leave_mm + mesh.surface_error_mm + op.safety_margin_mm;
+        // Floors keep the axial stock (#618): the ball stands this much
+        // above its rest on the part offset by the radial stock.
+        let axial = op.axial_stock_to_leave_mm.unwrap_or(op.stock_to_leave_mm);
         let raster_coordinates = if op.slope_aware_stepover {
             if !op.pattern.is_raster() || !matches!(cutter.shape, CutterShape::Ball) {
                 return Err("slope-aware stepover requires a ball-end parallel raster".into());
@@ -1696,6 +1719,9 @@ impl ParallelPlan {
             // The offset cutter (grown by the offset in every direction)
             // has its radius and corner grown, and its tip lowered, by it.
             let offset = inflated - radius;
+            // The tip's lift is the axial stock (#618); the radius and
+            // corner grow by the radial.
+            let lift = axial + mesh.surface_error_mm + op.safety_margin_mm;
             let guard_offset = mesh.surface_error_mm + 2. * guard;
             let grow = |c: f64, by: f64| if c == 0. { 0. } else { c + by };
             Some(FlatContact {
@@ -1703,7 +1729,7 @@ impl ParallelPlan {
                 index,
                 radius: inflated,
                 corner: grow(corner, offset),
-                lift: offset,
+                lift,
                 guard_radius: radius + guard_offset,
                 guard_corner: grow(corner, guard_offset),
                 guard_lift: guard_offset,
@@ -1848,7 +1874,7 @@ impl ParallelPlan {
                 Some(RestMap::new(
                     &target,
                     stock.unwrap(),
-                    op.stock_to_leave_mm + mesh.surface_error_mm,
+                    axial + mesh.surface_error_mm,
                     threshold,
                     cancel,
                 )?)
@@ -1874,7 +1900,8 @@ impl ParallelPlan {
         // stock top cut nothing. Only facets that can rise above it matter;
         // with none (the usual finish to size) the passes are unchanged.
         let air_top = spec.max_mm[2] + guard;
-        let air_raise = op.stock_to_leave_mm - mesh.surface_error_mm;
+        // The tip stands at least the axial stock above the part (#618).
+        let air_raise = axial - mesh.surface_error_mm;
         let omit_air = op.omit_empty_cuts != Some(false)
             && mesh.triangles.iter().any(|t| {
                 t.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max) + air_raise > air_top
@@ -2003,7 +2030,15 @@ impl ParallelPlan {
                 op.pattern.name()
             ));
         }
-        let protected = inflated - op.safety_margin_mm + guard;
+        let shift = if flat.is_some() {
+            0.
+        } else {
+            axial - op.stock_to_leave_mm
+        };
+        // A centre moved down by d is at most d nearer the part: lowered
+        // (less axial than radial stock), the clearance proofs keep the
+        // smaller stock.
+        let protected = inflated - op.safety_margin_mm + guard - (-shift).max(0.);
         let low = spec.min_mm[axis] - inflated - op.entry_air_gap_mm - guard;
         let high = spec.max_mm[axis] + inflated + op.entry_air_gap_mm + guard;
         // Include all protected geometry in entry reach, not just stock bounds.
@@ -2046,6 +2081,9 @@ impl ParallelPlan {
             path_error_mm: op.path_error_mm,
             safety_margin_mm: op.safety_margin_mm,
             stock_to_leave_mm: op.stock_to_leave_mm,
+            axial_stock_to_leave_mm: op
+                .axial_stock_to_leave_mm
+                .filter(|a| *a != op.stock_to_leave_mm),
             surface_error_mm: mesh.surface_error_mm,
             max_certified_path_excess_mm: matches!(cutter.shape, CutterShape::Ball).then_some(0.),
             max_sampled_path_excess_mm: (!matches!(cutter.shape, CutterShape::Ball)).then_some(0.),
@@ -2079,6 +2117,7 @@ impl ParallelPlan {
             radius,
             inflated,
             protected,
+            shift,
             axis,
             low,
             high,
@@ -2435,7 +2474,8 @@ impl ParallelPlan {
             None => Ok(self
                 .surface
                 .contact(xy, self.inflated, work, cancel)?
-                .center_z),
+                .center_z
+                + self.shift),
         }
     }
     /// Proven: the move between reference points `a` and `b` does not gouge.
@@ -2473,7 +2513,7 @@ impl ParallelPlan {
         }
         let contact = self.surface.contact(xy, self.inflated, work, cancel)?;
         Ok((
-            contact.center_z,
+            contact.center_z + self.shift,
             self.path_excess(a, b, contact, work, cancel)?,
         ))
     }
@@ -2485,6 +2525,12 @@ impl ParallelPlan {
         work: &mut SurfaceWork,
         cancel: &impl CancelSignal,
     ) -> Result<Option<f64>, String> {
+        // Measured against the offset part the ball rests on: the chord
+        // before its shift to the axial stock (#618).
+        let (a, b) = (
+            [a[0], a[1], a[2] - self.shift],
+            [b[0], b[1], b[2] - self.shift],
+        );
         let original = self.surface.excess_bound(a, b, contact, self.inflated);
         if original.is_some_and(|e| e <= self.op.path_error_mm) {
             return Ok(original);
@@ -2508,6 +2554,7 @@ impl ParallelPlan {
     fn fitted_cut(&mut self, cancel: &impl CancelSignal) -> Result<Option<Motion>, String> {
         if !self.op.fit_arcs
             || self.flat.is_some()
+            || self.shift != 0.
             || self.op.pattern.is_raster()
             || self.op.limits.is_some()
             || self.op.rest_threshold_mm.is_some()
@@ -3240,7 +3287,13 @@ impl ParallelPlan {
             self.tip_offset,
             |_, c, upper| {
                 let top = self.part.max_height(c, c, half, seen, stamp);
-                upper <= top + self.op.stock_to_leave_mm + self.op.tolerance_mm
+                upper
+                    <= top
+                        + self
+                            .op
+                            .stock_to_leave_mm
+                            .min(self.op.axial_stock_to_leave_mm.unwrap_or(f64::INFINITY))
+                        + self.op.tolerance_mm
             },
         )
     }

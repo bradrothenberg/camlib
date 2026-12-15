@@ -178,6 +178,9 @@ class Parallel:
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
 
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         result["reverse"] = _rows_reverse(
@@ -199,6 +202,7 @@ class Parallel:
             'omit_empty_cuts',
             'scallop_height_mm',
             'contain_by',
+            'axial_stock_to_leave_mm',
         ):
             if result.get(key, 0) is None:
                 result.pop(key)
@@ -233,7 +237,15 @@ def _pattern_dict(op, kind, pattern_fields):
         surface=op.surface.to_dict() if hasattr(op.surface, "to_dict") else op.surface,
     )
     _check_contain_by(result)
-    for key in ("retract_z_mm", "feed_z_mm", "rest_threshold_mm", "omit_empty_cuts", "scallop_height_mm", "contain_by"):
+    for key in (
+        "retract_z_mm",
+        "feed_z_mm",
+        "rest_threshold_mm",
+        "omit_empty_cuts",
+        "scallop_height_mm",
+        "contain_by",
+        "axial_stock_to_leave_mm",
+    ):
         if result.get(key, 0) is None:
             result.pop(key)
     _drop_default_slopes(result)
@@ -383,6 +395,9 @@ class Scallop:
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
 
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         _check_sense(self.cutting_sense)
         kind = "scallop_intrinsic" if self.intrinsic_spacing else "scallop"
@@ -465,6 +480,9 @@ class Geodesic:
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
 
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = _pattern_dict(self, "geodesic", ())
         result.pop("seed")
@@ -542,6 +560,9 @@ class Pencil:
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
 
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = _pattern_dict(self, "pencil", ("min_angle_deg", "sample_mm", "rest_stepover_mm"))
         for name in ("sample_mm", "rest_stepover_mm"):
@@ -605,6 +626,9 @@ class Spiral:
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
 
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         return _pattern_dict(
             self, "spiral", ("center_mm", "inner_radius_mm", "outer_radius_mm", "outward", "clockwise")
@@ -657,6 +681,9 @@ class Radial:
     # cutter), 'center' (the tool centre) or 'contact' (a ball's contact point with the part). Avoid areas keep the
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
+
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(
@@ -716,6 +743,9 @@ class Morph:
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
 
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         return _pattern_dict(self, "morph", ("from_path", "to_path"))
 
@@ -764,6 +794,9 @@ class Project:
     # cutter), 'center' (the tool centre) or 'contact' (a ball's contact point with the part). Avoid areas keep the
     # whole cutter out.
     contain_by: str | None = field(default=None, kw_only=True)
+
+    # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(self, "project", ("paths",))

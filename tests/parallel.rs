@@ -1270,3 +1270,44 @@ fn containment_holds_the_cutter_the_centre_or_the_contact_point() {
     let error = ParallelPlan::prepare(op, &flat[0], spec, m.initial_position_mm, 1, &cancel).err().unwrap();
     assert!(error.contains("ball end mill"), "{error}");
 }
+
+/// #618: floor (axial) stock apart from the walls'. The ball rests on the roof offset by the radial stock and stands
+/// the difference higher (or lower): read from the cut moves, a floor stock 0.3 more than the walls' gives the same
+/// cuts 0.3 higher, and 0.3 less gives them 0.3 lower. Lowered, the swept stock still stands at least the floor stock
+/// above the roof everywhere (a centre moved down by d is at most d nearer the part), read from the stock cells.
+#[test]
+fn axial_stock_raises_or_lowers_the_cuts_by_the_difference() {
+    let m = fixture();
+    let cuts = |radial: f64, axial: Option<f64>| {
+        let mut op = operation(&m);
+        op.stock_to_leave_mm = radial;
+        op.axial_stock_to_leave_mm = axial;
+        let (motions, stock, _) = run_rows(&m, op);
+        let cuts: Vec<([f64; 3], [f64; 3])> = motions
+            .iter()
+            .filter(|(motion, _)| motion.kind == MoveKind::Cut)
+            .map(|(motion, _)| (motion.curve.start(), motion.curve.end()))
+            .collect();
+        let curves: Vec<Curve> = motions.iter().map(|(motion, _)| motion.curve.clone()).collect();
+        (cuts, stock, curves)
+    };
+    for (radial, axial) in [(0.2, 0.5), (0.5, 0.2)] {
+        let (base, _, _) = cuts(radial, None);
+        let (moved, stock, curves) = cuts(radial, Some(axial));
+        assert_eq!(base.len(), moved.len(), "radial {radial}, axial {axial}");
+        let d = axial - radial;
+        for ((a0, a1), (b0, b1)) in base.iter().zip(&moved) {
+            for (p, q) in [(a0, b0), (a1, b1)] {
+                assert_eq!([p[0], p[1]], [q[0], q[1]]);
+                assert!((q[2] - p[2] - d).abs() < 1e-9, "{p:?} -> {q:?}, not {d} higher");
+            }
+        }
+        let floor = radial.min(axial);
+        for i in 0..stock.cells().len() {
+            let q = stock.cell_center(i).unwrap();
+            let roof = 4. + q[0].min(24. - q[0]) / 3.;
+            let actual = curves.iter().map(|c| swept_height(c, q)).fold(10f64, f64::min);
+            assert!(actual >= roof + floor - 1e-7, "{q:?}: swept to {actual}, roof {roof}, stock {floor}");
+        }
+    }
+}
