@@ -640,7 +640,13 @@ fn check_clamped_facing(axis: TraverseAxis, reverse: bool, degrees: Option<f64>)
                 && (d[0] * u[1] - d[1] * u[0]).abs() <= 1e-9 * length
                 && !first_rows.contains(&b[2])
             {
-                assert_eq!(d[0] * u[0] + d[1] * u[1] < 0., reverse, "{motion:?}");
+                // Along an axis the first row is a whole row, cut from the
+                // asked end. At an angle the first row crosses the stock's
+                // corner and may run into a clamp: it is then cut from its
+                // only end in air, whichever way that runs.
+                if degrees.is_none() {
+                    assert_eq!(d[0] * u[0] + d[1] * u[1] < 0., reverse, "{motion:?}");
+                }
                 first_rows.push(b[2]);
             }
             let over = points.iter().any(|p| {
