@@ -71,25 +71,28 @@ def rough(link_feed):
 class RasterClearedLinkFeedTest(unittest.TestCase):
     def test_links_proven_clear_inside_the_stock_run_at_the_link_feed(self):
         links, statuses, report, removed = rough(LINK_FEED)
+        plain, plain_statuses, plain_report, plain_removed = rough(None)
         self.assertEqual(statuses, [])
-        fast = [(changed, length) for feed, changed, length in links if feed == LINK_FEED]
-        self.assertTrue(fast, "no link inside the stock was proven clear")
-        # Independent of the planner's proof: the simulated sweep of every fast link removed nothing.
-        self.assertEqual([changed for changed, _ in fast if changed], [])
-        self.assertTrue({feed for feed, _, _ in links} <= {LINK_FEED, CUT["feed_mm_min"]})
+        self.assertEqual(plain_statuses, [])
+        # The same path and the same material: only link feeds changed.
+        self.assertEqual(len(plain), len(links))
+        self.assertEqual(removed, plain_removed)
+        fast = []
+        for (feed, changed, length), (plain_feed, _, plain_length) in zip(links, plain):
+            self.assertEqual(length, plain_length)
+            if feed == plain_feed:
+                continue
+            self.assertEqual(feed, LINK_FEED)
+            # Independent of the planner's proof: the simulated sweep removed nothing.
+            self.assertEqual(changed, 0)
+            fast.append(length)
+        self.assertTrue(fast, "no link was fed at the link feed")
         # Exterior links (outside the stock's box) also run at the link feed; the report counts those inside.
         self.assertGreater(sum(found(report, "cleared_links")), 0)
         inside = sum(found(report, "cleared_link_mm"))
         self.assertGreater(inside, 0)
-        self.assertLessEqual(inside, sum(length for _, length in fast) + 1e-6)
-
-        plain, plain_statuses, plain_report, plain_removed = rough(None)
-        self.assertEqual(plain_statuses, [])
-        self.assertEqual({feed for feed, _, _ in plain}, {CUT["feed_mm_min"]})
+        self.assertLessEqual(inside, sum(fast) + 1e-6)
         self.assertEqual(found(plain_report, "cleared_links"), [])
-        # The same path and the same material: only link feeds changed.
-        self.assertEqual(len(plain), len(links))
-        self.assertEqual(removed, plain_removed)
 
 
 if __name__ == "__main__":

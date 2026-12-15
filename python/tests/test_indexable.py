@@ -24,7 +24,8 @@ def floor_target(z=3):
     return Target('floor', '1', region, z)
 
 
-def run(config, target=None):
+def run(config, target=None, changed=None):
+    """`changed`: a list that gets each motion's count of changed stock cells, in order."""
     events, reports = [], []
     with Simulation(**config) as sim:
         for update in sim.run_operations():
@@ -34,6 +35,8 @@ def run(config, target=None):
                     reports.append(update.report)
             else:
                 events.append(dict(kind='motion', motion=update.motion))
+                if changed is not None:
+                    changed.append(update.changed_count)
         material = Verifier(
             target or floor_target(), Options(comparison_tolerance_mm=0.002, scope_to_region=True)
         ).check(sim.state)
@@ -173,13 +176,16 @@ class IndexableTest(unittest.TestCase):
                     prepared = dict(config, tools=(mill,), operations=(base_op,))
                     baseline, _, base_check, base_stock = run(prepared)
                     edited = replace(base_op, link_feed_mm_min=2000)
-                    actual, reports, material, heights = run(dict(prepared, operations=(edited,)))
+                    cells = []
+                    actual, reports, material, heights = run(dict(prepared, operations=(edited,)), changed=cells)
                     self.assertEqual(heights, base_stock)
                     self.assertNotEqual(material['stock_sha256'], base_check['stock_sha256'])
                     self.assertEqual(physical_material_assessment(material), physical_material_assessment(base_check))
                     self.assertEqual(len(baseline), len(actual))
-                    changed = 0
+                    exterior = cleared = 0
+                    moves = iter(cells)
                     for old, new in zip(baseline, actual):
+                        removed = next(moves) if new['kind'] == 'motion' else None
                         if old == new:
                             continue
                         a, b = old['motion'], new['motion']
@@ -189,19 +195,21 @@ class IndexableTest(unittest.TestCase):
                         start, end = b['curve']['start'], b['curve']['end']
                         self.assertEqual(start[2], end[2])
                         # Independent analytic check of this fixture's largest
-                        # assembly radius, including the 6 mm holder.
-                        self.assertTrue(
-                            any(
-                                lo > edge + 6 or hi < -edge - 6
-                                for (lo, hi), edge in zip(horizontal_bounds(b['curve']), (10, 8))
-                            ),
-                            b,
-                        )
-                        changed += 1
-                    self.assertGreater(changed, 0)
-                    self.assertEqual(
-                        sum(layer['clearing']['exterior_links'] for layer in reports[-1]['layers']), changed
-                    )
+                        # assembly radius, including the 6 mm holder: a link
+                        # outside the stock. A link that is not must have cut
+                        # nothing (#643): its simulated sweep changed no cell.
+                        if any(
+                            lo > edge + 6 or hi < -edge - 6
+                            for (lo, hi), edge in zip(horizontal_bounds(b['curve']), (10, 8))
+                        ):
+                            exterior += 1
+                        else:
+                            self.assertEqual(removed, 0, b)
+                            cleared += 1
+                    self.assertGreater(exterior, 0)
+                    layers = reports[-1]['layers']
+                    self.assertEqual(sum(layer['clearing']['exterior_links'] for layer in layers), exterior)
+                    self.assertEqual(sum(layer['clearing'].get('cleared_links', 0) for layer in layers), cleared)
 
     def test_insert_depth_limit_is_checked_before_planning(self):
         config = facing_job()
