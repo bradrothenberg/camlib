@@ -3126,3 +3126,130 @@ fn waterline_containment_holds_the_cutter_or_the_centre() {
     bare.contain_by = Some(ContainBy::Center);
     assert!(refused(bare).contains("has none"));
 }
+
+/// #639: a ball waterline on the cone on its base with the floor (axial)
+/// stock set apart from the walls' (radial). Returns the cut moves' ball
+/// centres (densified every 0.05 mm) and, from the report, the axial stock,
+/// the last level's height and the number of foot levels.
+type ConeRun = (Vec<[f64; 3]>, (Option<f64>, Option<f64>, usize));
+fn cone_run(radial: f64, axial: Option<f64>) -> ConeRun {
+    use camlib::{motion::MoveKind, stock::Stock, waterline::WaterlinePlan};
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let mut op = operation(&m);
+    op.surface = cone_on_a_base();
+    op.stepdown_mm = 1.5;
+    op.top_z_mm = 8.5;
+    op.bottom_z_mm = 4.;
+    op.stock_to_leave_mm = radial;
+    op.axial_stock_to_leave_mm = axial;
+    let mut plan = WaterlinePlan::prepare(
+        op,
+        &m.tools[0],
+        m.stock.height().unwrap(),
+        m.initial_position_mm,
+        1,
+        &cancel,
+    )
+    .unwrap();
+    let mut stock = Stock::new(m.stock.height().unwrap().clone()).unwrap();
+    let tool = m.tools[0].prepare().unwrap();
+    let mut centres = vec![];
+    while let Some(motion) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+        let d = stock
+            .preview_sweep(&tool, &motion, 1., m.sweep, &cancel)
+            .unwrap();
+        stock.apply_delta(&d).unwrap();
+        if motion.kind == MoveKind::Cut {
+            let (a, b) = (motion.curve.start(), motion.curve.end());
+            let len = ((b[0] - a[0]).hypot(b[1] - a[1])).hypot(b[2] - a[2]);
+            let n = (len / 0.05).ceil().max(1.) as usize;
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                let p: [f64; 3] = std::array::from_fn(|i| a[i] + t * (b[i] - a[i]));
+                centres.push([p[0], p[1], p[2] + 2.]);
+            }
+        }
+    }
+    plan.finish_report(&cancel).unwrap();
+    let report = plan.report();
+    (
+        centres,
+        (
+            report.axial_stock_to_leave_mm,
+            report.last_level_z_mm,
+            report.foot_levels,
+        ),
+    )
+}
+/// INDEPENDENT of the planner: the distance from a point to the cone on its
+/// base, from its analytic profile (radius from the axis at X12 Y8 against
+/// height: the flat top Z9 out to 1, the 45-degree cone to radius 6 at Z4,
+/// then the base at Z4).
+fn cone_distance(p: [f64; 3]) -> f64 {
+    let rho = (p[0] - 12.).hypot(p[1] - 8.);
+    let segment = |a: [f64; 2], b: [f64; 2]| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let t = (((rho - a[0]) * d[0] + (p[2] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]))
+            .clamp(0., 1.);
+        (rho - a[0] - t * d[0]).hypot(p[2] - a[1] - t * d[1])
+    };
+    segment([0., 9.], [1., 9.])
+        .min(segment([1., 9.], [6., 4.]))
+        .min(segment([6., 4.], [1000., 4.]))
+}
+#[test]
+fn axial_stock_sets_the_floor_level_and_every_cut_keeps_the_smaller_stock() {
+    let clearance = |stock: f64| stock + 0.005;
+    // Unset: the same toolpath as the single stock.
+    let (same, report) = cone_run(0.2, None);
+    let (stated, stated_report) = cone_run(0.2, Some(0.2));
+    assert_eq!(same, stated);
+    assert_eq!(report.0, None);
+    assert_eq!(stated_report.0, None);
+    for (radial, axial) in [(0., 0.4), (0.4, 0.)] {
+        let (centres, (stated, last, feet)) = cone_run(radial, Some(axial));
+        assert_eq!(stated, Some(axial));
+        // The foot level on the base stands the axial stock above it, by no
+        // more than the contour error besides.
+        let foot = last.unwrap();
+        assert_eq!(feet, 1);
+        assert!(
+            foot > 4. + clearance(axial) - 1e-9 && foot <= 4. + clearance(axial) + 0.01 + 1e-9,
+            "radial {radial} axial {axial}: foot {foot}"
+        );
+        // Every cut keeps at least the smaller stock off the part, read from
+        // the analytic cone.
+        let least = centres
+            .iter()
+            .map(|c| cone_distance(*c) - 2.)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            least >= radial.min(axial) - 1e-6,
+            "radial {radial} axial {axial}: least {least}"
+        );
+        // On the cone's 45-degree wall a level keeps the radial stock plus
+        // (axial - radial) cos 45 normal to it (the contour moved by the
+        // difference vertically): measured at the cuts whose nearest part
+        // point is on the wall.
+        let wall = radial + (axial - radial) * std::f64::consts::FRAC_1_SQRT_2;
+        let on_wall: Vec<f64> = centres
+            .iter()
+            .filter(|c| {
+                // The normal from the centre lands on the wall's middle: its
+                // foot along the profile from (1, 9) to (6, 4), as a fraction.
+                let rho = (c[0] - 12.).hypot(c[1] - 8.);
+                let t = ((rho - 1.) - (c[2] - 9.)) / 10.;
+                (0.1..0.9).contains(&t)
+            })
+            .map(|c| cone_distance(*c) - 2.)
+            .collect();
+        assert!(on_wall.len() > 100, "{}", on_wall.len());
+        for d in on_wall {
+            assert!(
+                d >= wall - 1e-6 && d <= wall + 0.02,
+                "radial {radial} axial {axial}: wall stock {d}, expected {wall}"
+            );
+        }
+    }
+}

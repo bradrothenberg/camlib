@@ -76,6 +76,10 @@ class Waterline:
     # What a containment holds in (#618): 'cutter' (the default) or 'center' (the tool centre).
     contain_by: str | None = field(default=None, kw_only=True)
 
+    # Stock to leave on floors and shallow slopes (#639), when it differs from stock_to_leave_mm (then the walls').
+    # None: the same on both.
+    axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         sense = result.pop("cutting_sense")
@@ -96,7 +100,14 @@ class Waterline:
             surface=self.surface.to_dict() if hasattr(self.surface, "to_dict") else self.surface,
         )
         _check_contain_by(result)
-        for key in ('retract_z_mm', 'feed_z_mm', 'rest_threshold_mm', 'scallop_height_mm', 'contain_by'):
+        for key in (
+            'retract_z_mm',
+            'feed_z_mm',
+            'rest_threshold_mm',
+            'scallop_height_mm',
+            'contain_by',
+            'axial_stock_to_leave_mm',
+        ):
             if result.get(key, 0) is None:
                 result.pop(key)
         if not result['ramp']:

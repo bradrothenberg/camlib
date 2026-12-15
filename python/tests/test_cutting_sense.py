@@ -376,3 +376,14 @@ class PocketWallPasses(unittest.TestCase):
         self.assertEqual(rest.to_dict()['wall_passes'], {'count': 2, 'stepover_mm': 0.4})
         adaptive = AdaptivePocket('ad', tool(), {}, 8, 4, 2, 1.5, 12, **CUTTING)
         self.assertNotIn('wall_passes', adaptive.to_dict())
+
+
+class WaterlineAxialStock(unittest.TestCase):
+    """#639: Waterline's floor stock reaches the engine only when given."""
+
+    def test_axial_stock_is_sent_when_given(self):
+        from camlib.operations import Waterline
+
+        waterline = Waterline('wl', tool(), {'triangles': []}, -1, 8, 3, 1, 12, **CUTTING)
+        self.assertNotIn('axial_stock_to_leave_mm', waterline.to_dict())
+        self.assertEqual(replace(waterline, axial_stock_to_leave_mm=0.3).to_dict()['axial_stock_to_leave_mm'], 0.3)

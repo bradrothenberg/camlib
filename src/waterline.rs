@@ -754,7 +754,15 @@ pub struct WaterlineOperation<G = SurfaceMesh> {
     pub clearance_z_mm: f64,
     pub contour_error_mm: f64,
     pub safety_margin_mm: f64,
+    /// Stock to leave on walls (radial) and, unless
+    /// `axial_stock_to_leave_mm` is given, on floors too.
     pub stock_to_leave_mm: f64,
+    /// Stock to leave on floors (axial), when it differs from the walls'
+    /// (#639). A level at tip height z traces the contour of the part
+    /// offset by the radial stock at z less (axial − radial): a wall keeps
+    /// the radial stock, a floor or a shallow slope the axial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial_stock_to_leave_mm: Option<f64>,
     pub reverse: bool,
     pub simplify: bool,
     pub tolerance_mm: f64,
@@ -838,6 +846,7 @@ impl<G> WaterlineOperation<G> {
             contour_error_mm: self.contour_error_mm,
             safety_margin_mm: self.safety_margin_mm,
             stock_to_leave_mm: self.stock_to_leave_mm,
+            axial_stock_to_leave_mm: self.axial_stock_to_leave_mm,
             reverse: self.reverse,
             simplify: self.simplify,
             tolerance_mm: self.tolerance_mm,
@@ -997,6 +1006,9 @@ pub struct WaterlineReport {
     pub safety_margin_mm: f64,
     pub surface_error_mm: f64,
     pub stock_to_leave_mm: f64,
+    /// The floor (axial) stock left, when it differs from the walls' (#639).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial_stock_to_leave_mm: Option<f64>,
     pub work: SurfaceWork,
     pub level_reports: Vec<LevelReport>,
     pub contour_proof: &'static str,
@@ -1050,6 +1062,14 @@ pub struct WaterlinePlan {
     radius: f64,
     inflated: f64,
     protected: f64,
+    /// Ball end mills: axial less radial stock to leave (#639). A level at
+    /// tip height z is the contour of the radial offset part at z - shift,
+    /// and every part-clearance proof runs there (`part_center`): the cut
+    /// is that proven path translated by `shift`. A centre moved by d is at
+    /// most d nearer the part, so lowered it still keeps the axial stock.
+    /// 0 for flat and bull-nose cutters (their tip's lift is the axial
+    /// stock).
+    shift: f64,
     initial: Vec3,
     position: Vec3,
     next_id: u64,
@@ -1806,6 +1826,15 @@ impl WaterlinePlan {
         let inflated =
             radius + op.stock_to_leave_mm + op.surface.surface_error_mm + op.safety_margin_mm;
         let protected = inflated - op.safety_margin_mm + guard;
+        // Floors keep the axial stock (#639): how much more (or less) than
+        // the walls'.
+        let axial = op.axial_stock_to_leave_mm.unwrap_or(op.stock_to_leave_mm);
+        let axial_raise = (axial - op.stock_to_leave_mm).max(0.);
+        let shift = if matches!(cutter.shape, CutterShape::Ball) {
+            axial - op.stock_to_leave_mm
+        } else {
+            0.
+        };
         let values = [
             op.floor_z_mm,
             op.top_z_mm,
@@ -1815,6 +1844,7 @@ impl WaterlinePlan {
             op.contour_error_mm,
             op.safety_margin_mm,
             op.stock_to_leave_mm,
+            axial,
             op.tolerance_mm,
             op.feed_mm_min,
             op.plunge_mm_min,
@@ -1926,10 +1956,13 @@ impl WaterlinePlan {
                     ),
                 ),
                 (
-                    (0. ..=radius).contains(&op.stock_to_leave_mm),
+                    (0. ..=radius).contains(&op.stock_to_leave_mm)
+                        && op
+                            .axial_stock_to_leave_mm
+                            .is_none_or(|a| (0. ..=radius).contains(&a)),
                     format!(
-                        "stock_to_leave_mm {} must be between 0 and the cutter radius {radius}",
-                        op.stock_to_leave_mm
+                        "stock_to_leave_mm {} and axial_stock_to_leave_mm {:?} must be between 0 and the cutter radius {radius}",
+                        op.stock_to_leave_mm, op.axial_stock_to_leave_mm
                     ),
                 ),
                 (
@@ -1953,7 +1986,8 @@ impl WaterlinePlan {
                 ),
                 (
                     op.top_z_mm < op.clearance_z_mm - guard
-                        && op.clearance_z_mm > spec.max_mm[2] + inflated - radius + guard
+                        && op.clearance_z_mm
+                            > spec.max_mm[2] + inflated - radius + axial_raise + guard
                         && op.clearance_z_mm.abs() <= 1e6,
                     format!(
                         "clearance_z_mm {} must be above top_z_mm {} and the stock top {} (plus stock to leave and margin)",
@@ -2068,7 +2102,8 @@ impl WaterlinePlan {
                 .map(|p| p[2])
                 .fold(f64::NEG_INFINITY, f64::max);
             for h in flat_heights(&op.surface.triangles, guard) {
-                let foot = h + lift;
+                // On the face the ball stands the axial stock above it.
+                let foot = h + lift + shift;
                 let last = main_z.len() - 1;
                 if foot > op.top_z_mm || foot < main_z[last] - guard || highest <= foot {
                     continue;
@@ -2278,6 +2313,9 @@ impl WaterlinePlan {
             safety_margin_mm: op.safety_margin_mm,
             surface_error_mm: op.surface.surface_error_mm,
             stock_to_leave_mm: op.stock_to_leave_mm,
+            axial_stock_to_leave_mm: op
+                .axial_stock_to_leave_mm
+                .filter(|a| *a != op.stock_to_leave_mm),
             work: SurfaceWork::default(),
             level_reports: vec![],
             contour_proof: match op.contour_method {
@@ -2300,6 +2338,7 @@ impl WaterlinePlan {
             radius,
             inflated,
             protected,
+            shift,
             initial,
             position: initial,
             next_id: first_id,
@@ -2322,10 +2361,15 @@ impl WaterlinePlan {
             emission: None,
         })
     }
+    /// The ball centre a tip at `z` is proven at against the part: the
+    /// radial-offset part's contour at `z - shift` (#639).
+    fn part_center(&self, z: f64) -> f64 {
+        z + self.radius - self.shift
+    }
     fn contour_options(&self, z: f64) -> ContourOptions {
         ContourOptions {
             method: self.op.contour_method,
-            center_z_mm: z + self.radius,
+            center_z_mm: self.part_center(z),
             radius_mm: self.inflated,
             protected_radius_mm: self.protected,
             normal_error_mm: self.op.contour_error_mm,
@@ -2535,7 +2579,12 @@ impl WaterlinePlan {
                     z,
                     self.inflated,
                     self.flat_corner,
-                    self.op.stock_to_leave_mm + self.op.safety_margin_mm,
+                    // The tip's lift is the axial stock (#639); the radius
+                    // and corner grow by the radial.
+                    self.op
+                        .axial_stock_to_leave_mm
+                        .unwrap_or(self.op.stock_to_leave_mm)
+                        + self.op.safety_margin_mm,
                     self.op.tolerance_mm,
                     cancel,
                 )?;
@@ -2698,7 +2747,7 @@ impl WaterlinePlan {
                 // gap over the widest allowed spacing D, minus the 1e-9 tie
                 // (#46); the tie keeps an exactly vertical wall (sin = 1)
                 // from ever getting a level.
-                let center_z = z + self.radius;
+                let center_z = self.part_center(z);
                 let band = (self.inflated - self.protected).max(0.) + self.op.contour_error_mm;
                 let tolerance = self.op.tolerance_mm;
                 // `scallop`: also the in-between level's own rule; without
@@ -2885,7 +2934,7 @@ impl WaterlinePlan {
     ) -> Result<Entries, String> {
         let step = (self.radius / 2.).max(1.);
         let reach = SIDE_ENTRY_REACH_RADII * self.radius;
-        let center = z + self.radius;
+        let center = self.part_center(z);
         let mut work = SurfaceWork::default();
         let mut points = Vec::with_capacity(loops.len());
         let mut helix = Vec::with_capacity(loops.len());
@@ -3806,8 +3855,8 @@ impl WaterlinePlan {
         for c in curves {
             let (a, b) = (c.start(), c.end());
             if !self.surface.segment_clear(
-                [a[0], a[1], a[2] + self.radius],
-                [b[0], b[1], b[2] + self.radius],
+                [a[0], a[1], self.part_center(a[2])],
+                [b[0], b[1], self.part_center(b[2])],
                 self.protected,
                 work,
                 cancel,

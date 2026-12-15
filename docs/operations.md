@@ -2650,6 +2650,25 @@ ball's radius or the bull nose's corner radius: the same formula as Parallel's
 Flat end mills are refused. The report gives `scallop_height_mm` and the
 `scallop_stepdown_mm` it set.
 
+`axial_stock_to_leave_mm` (#639) sets the floor stock apart from the walls'
+(`stock_to_leave_mm` is then the walls'). Unset, it follows
+`stock_to_leave_mm` and the toolpath is unchanged. The tool is offset by the
+radial stock sideways and the axial stock downwards:
+
+- A ball's level at tip height z traces the contour of the part offset by the
+  radial stock at z − (axial − radial). Every part-clearance proof (contours,
+  entries, links, ramps, in-between levels) runs at that height, so the cut is
+  the proven path translated by the difference. A vertical wall keeps the
+  radial stock, a floor the axial, and a plane at angle θ from the floor
+  radial + (axial − radial)·cos θ. The level on a face (the foot level) moves
+  by the same difference. A centre moved by d is at most d nearer the part, so
+  with less axial than radial stock every cut still keeps the axial stock.
+- Flat and bull-nose levels grow the radius and corner by the radial stock and
+  lift the tip by the axial stock.
+- Both stocks must lie in 0..radius, and the clearance height must clear the
+  stock top by the larger. The report gives `axial_stock_to_leave_mm` when it
+  differs.
+
 That outline is the part's shadow at or above the level, the same conservative
 region 3D roughing protects its layers with and
 [`silhouette_region`](#a-mesh-parts-outline-enginesilhouette_region) returns: facets are
