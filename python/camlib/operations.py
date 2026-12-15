@@ -1619,6 +1619,20 @@ class Tabs:
 
 
 @dataclass(frozen=True)
+class WallPasses:
+    """Passes along a wall (#618): ``count`` passes ``stepover_mm`` apart, the outermost first and the last at the
+    radial allowance, at every depth."""
+
+    count: int
+    stepover_mm: float
+
+    def to_dict(self):
+        if type(self.count) is not int or self.count < 1:
+            raise ValueError("WallPasses count must be a positive integer")
+        return {"count": self.count, "stepover_mm": self.stepover_mm}
+
+
+@dataclass(frozen=True)
 class Contour:
     """Cut selected outer/hole walls of a RETAINED part footprint.
 
@@ -1679,6 +1693,10 @@ class Contour:
     lead_in_arc: object | None = None
     lead_out_arc: object | None = None
 
+    # Several passes along the wall at each depth (#618): WallPasses(count, stepover_mm), the outermost first and the
+    # last at the radial allowance. None: one pass.
+    wall_passes: object | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         result.update(
@@ -1696,10 +1714,10 @@ class Contour:
         protect = result.pop("protect")
         if protect is not None:
             result["protect"] = protect.to_dict() if hasattr(protect, "to_dict") else protect
-        for key in ("lead_in_arc", "lead_out_arc"):
-            arc = result.pop(key)
-            if arc is not None:
-                result[key] = arc.to_dict() if hasattr(arc, "to_dict") else dict(arc)
+        for key in ("lead_in_arc", "lead_out_arc", "wall_passes"):
+            value = result.pop(key)
+            if value is not None:
+                result[key] = value.to_dict() if hasattr(value, "to_dict") else dict(value)
         for key in ('retract_z_mm', 'feed_z_mm', 'clearance_wear_mm'):
             if result[key] is None:
                 result.pop(key)

@@ -47,6 +47,7 @@ _EXPORTS = {
             "Contour",
             "ArcLead",
             "Tabs",
+            "WallPasses",
             "VCarve",
             "Chamfer",
             "Deburr",

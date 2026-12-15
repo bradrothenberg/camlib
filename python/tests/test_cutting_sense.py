@@ -345,3 +345,14 @@ class ContainBy(unittest.TestCase):
         self.assertEqual(replace(scallop, contain_by='center').to_dict()['contain_by'], 'center')
         with self.assertRaisesRegex(ValueError, "contain_by must be"):
             replace(parallel, contain_by='edge').to_dict()
+
+
+class WallPassesOption(unittest.TestCase):
+    """#618: Contour's wall passes as the engine reads them."""
+
+    def test_wall_passes_dict_and_count_check(self):
+        from camlib.operations import WallPasses
+
+        self.assertEqual(WallPasses(3, 0.5).to_dict(), {'count': 3, 'stepover_mm': 0.5})
+        with self.assertRaisesRegex(ValueError, 'positive integer'):
+            WallPasses(0, 0.5).to_dict()

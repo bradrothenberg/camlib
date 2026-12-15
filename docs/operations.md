@@ -1020,6 +1020,17 @@ inside of holes (`"holes"`) or both (`"all"`). Optional tangent leads
 (`lead_in_mm`, `lead_out_mm`) and allowances. It cuts a band one tool wide
 next to the wall, not all the stock outside it.
 
+`wall_passes=WallPasses(count, stepover_mm)` (#618) cuts `count` passes along
+the wall `stepover_mm` apart (at most the cutter diameter), as established
+CAM's "multiple passes". At every depth the outermost pass runs first and the
+last pass runs at the radial allowance, where a single pass would. Every pass
+is checked like the single pass: the part, `protect`, its leads and its
+start. The band cut is widened by `(count - 1) × stepover_mm`.
+`unreached_material` is measured on the last pass. Tabs with more than one
+pass are refused, because each pass would place its tabs along its own loop
+and an outer pass would cut through a tab's bridge. The report gives
+`wall_passes`.
+
 Where the cutter cannot follow a loop (#545), a notch, slot or inside
 corner narrower than the cutter, the path crosses its mouth and the material
 in it stands over every pass. Each such stretch is listed in the report's

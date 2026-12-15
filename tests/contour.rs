@@ -1024,3 +1024,75 @@ fn a_contour_that_follows_its_whole_loop_reports_nothing_left() {
     let p = plan(wide).unwrap();
     assert!(p.report().unreached_material.is_empty(), "{:?}", p.report().unreached_material);
 }
+
+/// #618: wall passes. Three passes 0.5 mm apart on the annulus (outer wall radius 8, hole radius 4, 2 mm cutter): read
+/// from the arcs alone, the outer wall is cut at three radii 0.5 apart and the hole at three, the outermost pass first
+/// at every depth, the last at the single pass's radius; no arc reaches the part, and the protected rings stand. Tabs
+/// with several passes are refused.
+#[test]
+fn wall_passes_cut_outermost_first_and_finish_where_one_pass_does() {
+    let radii = |op: ContourOperation| {
+        let mut p = plan(op).unwrap();
+        let mut stock = Stock::new(fixture().stock.height().unwrap().clone()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut out: Vec<(f64, f64)> = vec![];
+        while let Some(m) = p.next_motion_with_stock(&stock, &cancel).unwrap() {
+            if let Curve::Arc { start, .. } = m.curve {
+                let r = (start[0] - 20.).hypot(start[1] - 20.);
+                assert!(r - 2. > 8. || r + 2. < 4., "an arc at radius {r} reaches the part");
+                out.push((start[2], r));
+            }
+            commit(&mut stock, &m);
+        }
+        p.finish_report(&cancel).unwrap();
+        for (i, h) in stock.cells().iter().enumerate() {
+            let q = stock.cell_center(i).unwrap();
+            let r = (q[0] - 20.).hypot(q[1] - 20.);
+            if (4.5..7.5).contains(&r) {
+                assert_eq!(h.lower_mm, 10., "protected {q:?}:{h:?}");
+            }
+        }
+        (out, p.report().wall_passes, p.report().loops)
+    };
+    let (single, none, single_loops) = radii(operation());
+    assert_eq!(none, None);
+    let distinct = |arcs: &[(f64, f64)], outer: bool| {
+        let mut v: Vec<f64> = arcs.iter().map(|a| a.1).filter(|r| (*r > 8.) == outer).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        v
+    };
+    let (outer_single, hole_single) = (distinct(&single, true), distinct(&single, false));
+    assert_eq!((outer_single.len(), hole_single.len()), (1, 1));
+    let mut op = operation();
+    op.wall_passes = Some(WallPasses { count: 3, stepover_mm: 0.5 });
+    let (arcs, reported, loops) = radii(op.clone());
+    assert_eq!(reported, Some(3));
+    assert_eq!(loops, 3 * single_loops);
+    let (outer, hole) = (distinct(&arcs, true), distinct(&arcs, false));
+    assert_eq!(outer.len(), 3, "{outer:?}");
+    assert_eq!(hole.len(), 3, "{hole:?}");
+    assert!((outer[0] - outer_single[0]).abs() < 1e-6 && (hole[2] - hole_single[0]).abs() < 1e-6);
+    for w in outer.windows(2).chain(hole.windows(2)) {
+        assert!((w[1] - w[0] - 0.5).abs() < 1e-3, "passes {} apart", w[1] - w[0]);
+    }
+    // At each depth the outer wall's first arc is its outermost pass.
+    let mut depth = f64::NAN;
+    for &(z, r) in &arcs {
+        if r > 8. && z != depth {
+            depth = z;
+            assert!((r - outer[2]).abs() < 1e-6, "depth {z} starts its outer wall at radius {r}");
+        }
+    }
+    op.tabs = Some(Tabs {
+        width_mm: 2.,
+        height_mm: 1.,
+        count: Some(2),
+        spacing_mm: None,
+        positions_mm: None,
+        position_tolerance_mm: None,
+        shape: TabShape::Rectangle,
+    });
+    let error = plan(op).err().unwrap();
+    assert!(error.contains("wall_passes with tabs"), "{error}");
+}

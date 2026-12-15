@@ -91,6 +91,19 @@ pub struct ContourOperation {
     pub lead_in_arc: Option<crate::profiles::ArcLead>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_out_arc: Option<crate::profiles::ArcLead>,
+    /// Several passes along the wall (#618): `count` passes `stepover_mm`
+    /// apart, the outermost first and the last at the radial allowance, at
+    /// every depth. None: one pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_passes: Option<WallPasses>,
+}
+/// Passes along a wall, outermost first (#618), as established CAM's
+/// "multiple passes" (number of stepovers and the stepover between them).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallPasses {
+    pub count: u32,
+    pub stepover_mm: f64,
 }
 /// Holding tabs: `count` per loop (or one per `spacing_mm` of loop length),
 /// or one at each of `positions_mm`; `width_mm` wide along the part edge,
@@ -173,6 +186,9 @@ pub struct ContourReport {
     /// `boundary_tolerance_mm` plus half the sample spacing. Empty when the
     /// path follows every loop.
     pub unreached_material: Vec<ContourUnreached>,
+    /// Passes along the wall at each depth, when more than one (#618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_passes: Option<u32>,
 }
 /// One stretch of a loop the cutter cannot follow, and the material it
 /// leaves standing there (#545).
@@ -347,6 +363,38 @@ impl ContourPlan {
                 return Err("indexable Contour requires exterior air entry and no tabs; ramped/tab transitions are unsupported".into());
             }
         }
+        // Wall passes (#618): the offsets from the final one, outermost first.
+        let wall_offsets: Vec<f64> = match op.wall_passes {
+            None => vec![0.],
+            Some(w) => {
+                if !(1..=64).contains(&w.count) {
+                    return Err(format!(
+                        "contour {}: wall_passes count {} must be 1 to 64",
+                        op.id, w.count
+                    ));
+                }
+                if w.count > 1
+                    && !(w.stepover_mm.is_finite()
+                        && w.stepover_mm > 16. * op.tolerance_mm
+                        && w.stepover_mm <= cutter.diameter_mm)
+                {
+                    return Err(format!(
+                        "contour {}: wall_passes stepover_mm {} must be positive and at most the cutter diameter {}",
+                        op.id, w.stepover_mm, cutter.diameter_mm
+                    ));
+                }
+                if w.count > 1 && op.tabs.is_some() {
+                    return Err(format!(
+                        "contour {}: wall_passes with tabs: each pass would place its tabs along its own loop, so an outer pass would cut through the bridge a tab leaves; use one wall pass with tabs",
+                        op.id
+                    ));
+                }
+                (0..w.count)
+                    .rev()
+                    .map(|k| k as f64 * w.stepover_mm)
+                    .collect()
+            }
+        };
         let target = op.floor_z_mm + op.bottom_allowance_mm;
         let values = [
             target,
@@ -536,66 +584,91 @@ impl ContourPlan {
             return Err("contour CAD/source uncertainty exceeds boundary tolerance budget".into());
         }
         let clearance = cutter.diameter_mm / 2. + op.radial_allowance_mm + error + margin;
-        let prepared = crate::profiles::offset_profiles(
-            &source,
-            clearance,
-            op.boundaries,
-            op.reverse,
-            options,
-            cancel,
-        )?;
-        let edges = prepared.edges;
-        let arcs = prepared.arcs;
-        // G41 when the part is on the right of the travel direction, G42
-        // when it is on the left (the part is inside an outer loop, outside
-        // a hole's loop).
-        let sides = prepared
-            .loops
-            .iter()
-            .map(|p| {
-                let mut area = 0.;
-                let mut points = vec![];
-                for s in &p.strokes {
-                    let c = s.curve(target);
-                    let prepared = c.prepare(op.tolerance_mm)?;
-                    points.push(c.start());
-                    points.push(prepared.position(0.5)?);
-                }
-                for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
-                    area += a[0] * b[1] - b[0] * a[1];
-                }
-                let part_left = (area > 0.) == p.hole.is_none();
-                Ok(if part_left {
-                    CompensationSide::Right
-                } else {
-                    CompensationSide::Left
+        // One pass's loops at `offset` beyond the final one (#618), with
+        // their compensation sides, scrap sides and owners.
+        let pass_loops = |offset: f64| {
+            let prepared = crate::profiles::offset_profiles(
+                &source,
+                clearance + offset,
+                op.boundaries,
+                op.reverse,
+                options,
+                cancel,
+            )?;
+            let (edges, arcs, diagnostics) = (prepared.edges, prepared.arcs, prepared.diagnostics);
+            // G41 when the part is on the right of the travel direction, G42
+            // when it is on the left (the part is inside an outer loop, outside
+            // a hole's loop).
+            let sides = prepared
+                .loops
+                .iter()
+                .map(|p| {
+                    let mut area = 0.;
+                    let mut points = vec![];
+                    for s in &p.strokes {
+                        let c = s.curve(target);
+                        let prepared = c.prepare(op.tolerance_mm)?;
+                        points.push(c.start());
+                        points.push(prepared.position(0.5)?);
+                    }
+                    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+                        area += a[0] * b[1] - b[0] * a[1];
+                    }
+                    let part_left = (area > 0.) == p.hole.is_none();
+                    Ok(if part_left {
+                        CompensationSide::Right
+                    } else {
+                        CompensationSide::Left
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        // The side away from the part (#510): where an arc lead curves.
-        let scrap_left = prepared
-            .loops
-            .iter()
-            .map(|p| {
-                crate::profiles::part_left(&p.strokes, p.hole.is_some(), op.tolerance_mm)
-                    .map(|left| !left)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let owners = prepared
-            .loops
-            .iter()
-            .map(|p| (p.component, p.hole))
-            .collect::<Vec<_>>();
-        let mut loops = prepared
-            .loops
-            .into_iter()
-            .map(|p| p.strokes)
-            .collect::<Vec<_>>();
+                .collect::<Result<Vec<_>, String>>()?;
+            // The side away from the part (#510): where an arc lead curves.
+            let scrap_left = prepared
+                .loops
+                .iter()
+                .map(|p| {
+                    crate::profiles::part_left(&p.strokes, p.hole.is_some(), op.tolerance_mm)
+                        .map(|left| !left)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let owners = prepared
+                .loops
+                .iter()
+                .map(|p| (p.component, p.hole))
+                .collect::<Vec<_>>();
+            let loops = prepared
+                .loops
+                .into_iter()
+                .map(|p| p.strokes)
+                .collect::<Vec<_>>();
+            Ok::<_, String>((loops, sides, scrap_left, owners, edges, arcs, diagnostics))
+        };
+        // The final pass is the one the report and unreached material are about.
+        let (final_loops, final_sides, final_scrap, final_owners, edges, arcs, mut diagnostics) =
+            pass_loops(0.)?;
+        let mut loops = vec![];
+        let mut sides = vec![];
+        let mut scrap_left = vec![];
+        let mut owners = vec![];
+        for &offset in wall_offsets.iter().filter(|o| **o > 0.) {
+            let (l, s, c, o, _, _, d) = pass_loops(offset)?;
+            diagnostics.extend(d);
+            loops.extend(l);
+            sides.extend(s);
+            scrap_left.extend(c);
+            owners.extend(o);
+        }
+        let outer_loops = loops.len();
+        loops.extend(final_loops);
+        sides.extend(final_sides);
+        scrap_left.extend(final_scrap);
+        owners.extend(final_owners);
+        // Only the final pass (the last loops) finishes the wall.
         let unreached = unreached_material(
             &op,
             &source,
-            &loops,
-            &owners,
+            &loops[outer_loops..],
+            &owners[outer_loops..],
             clearance,
             cutter.diameter_mm,
             [target, spec.max_mm[2]],
@@ -1012,8 +1085,9 @@ impl ContourPlan {
             retained_analytic_arcs: arcs,
             machining_scope: "selected profile band; outside stock is not cleared",
             wall_completion: "not_certified; concave/unreachable residual stock needs independent material checks",
-            diagnostics: prepared.diagnostics.into_iter().chain(moved).collect(),
+            diagnostics: diagnostics.into_iter().chain(moved).collect(),
             unreached_material: unreached,
+            wall_passes: op.wall_passes.map(|w| w.count).filter(|c| *c > 1),
         };
         let heights = crate::heights::Heights::resolve(
             op.clearance_z_mm,
