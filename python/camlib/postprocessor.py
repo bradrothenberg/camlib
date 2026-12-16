@@ -1527,6 +1527,7 @@ class PostProcessor(_TransactionCopy):
     def _call(self, name, *args, limit=8):
         self._lines = []
         self._limit = limit
+        self._calls = getattr(self, '_calls', 0) + 1
         covered = getattr(self, '_covered', 0)
         if covered and getattr(self, '_covered_probe', False):
             # A written probing cycle carries all its moves.
@@ -2441,7 +2442,20 @@ class GCodePost(PostProcessor):
                 self.comment('G33.1 returns to the start')
             else:
                 raise ValueError('tapping return needs a block: declare tap_cycle (G84/G80) or comments')
+            self._tap_returned = (tuple(c.end), getattr(self, '_calls', 0))
             return
+        # A stroke right after a return from the same point (the hook before this one) is a peck (#32): it
+        # re-enters the thread already cut. LinuxCNC documents that for G33.1: "Spindle-synchronized
+        # motions wait for spindle index, so multiple passes line up" (G-code reference, G33.1 Rigid Tapping). A
+        # canned cycle states no such thing, so it is refused.
+        returned, self._tap_returned = getattr(self, '_tap_returned', None), None
+        if returned == (tuple(c.start), getattr(self, '_calls', 0) - 1) and 'tap_synchronized' not in commands:
+            raise self.unwritten(
+                'peck tapping (Tapping peck_mm: the tap re-enters the thread it has cut)',
+                "writes a tapping cycle its controller is not documented to start at the spindle's index, "
+                'so the passes would not be known to line up',
+                'leave peck_mm out and tap each hole in one stroke, or tap on a machine whose post writes synchronized tapping (G33.1)',
+            )
         rpm = getattr(self, '_rpm', 0)
         if not rpm:
             raise ValueError('tapping needs the spindle running')

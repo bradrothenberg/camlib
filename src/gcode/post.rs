@@ -75,6 +75,12 @@ pub struct DefaultPost {
     css: bool,
     rpm: f64,
     spindle_direction: Option<SpindleDirection>,
+    /// Hooks run so far (`call`).
+    calls: usize,
+    /// Where the last tapping return ended and the hook that wrote it: a
+    /// tapping stroke from there in the very next hook is a peck re-entering
+    /// the thread.
+    tap_returned: Option<(crate::motion::Vec3, usize)>,
     feed_rev: Option<f64>,
     pending_compensation: Option<Vec<String>>,
     cycle_open: bool,
@@ -239,6 +245,8 @@ impl DefaultPost {
             css: false,
             rpm: 0.,
             spindle_direction: None,
+            calls: 0,
+            tap_returned: None,
             feed_rev: None,
             pending_compensation: None,
             cycle_open: false,
@@ -391,6 +399,7 @@ impl DefaultPost {
     pub fn call(&mut self, hook: Hook<'_>, limit: usize) -> Result<Vec<String>, String> {
         self.lines.clear();
         self.limit = limit;
+        self.calls += 1;
         let name = hook_name(&hook);
         if self.covered > 0 && self.covered_probe {
             // A written probing cycle carries all its moves.
@@ -1916,7 +1925,22 @@ impl DefaultPost {
                     "tapping return needs a block: declare tap_cycle (G84/G80) or comments".into(),
                 );
             }
+            self.tap_returned = Some((end, self.calls));
             return Ok(());
+        }
+        // A peck (#32) re-enters the thread already cut. LinuxCNC documents
+        // that for G33.1: "Spindle-synchronized motions wait for spindle
+        // index, so multiple passes line up" (G-code reference, G33.1 Rigid
+        // Tapping). A canned cycle states no such thing, so it is refused.
+        if self.tap_returned.take() == Some((start, self.calls - 1))
+            && !d.declares("tap_synchronized")
+        {
+            return Err(self.unwritten(
+                "peck tapping (Tapping peck_mm: the tap re-enters the thread it has cut)",
+                "writes a tapping cycle its controller is not documented to start at the spindle's index, so the passes would not be known to line up",
+                &["leave peck_mm out and tap each hole in one stroke, or tap on a machine whose post writes synchronized tapping (G33.1)"],
+                None,
+            ));
         }
         let rpm = self.rpm;
         if rpm == 0. {

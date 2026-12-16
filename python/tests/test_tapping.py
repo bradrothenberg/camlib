@@ -172,6 +172,66 @@ class TappingTest(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "writes no tapping cycle"):
             posted_text(j, without, haas.HaasNGCPost, haas.HaasNGCDecoder)
 
+    def test_peck_tapping_strokes_in_and_out_of_the_hole_one_peck_deeper_each_time(self):
+        # The stock top is Z 10 and the thread goes to Z 4: pecks of 2 mm reach Z 8, 6 and 4.
+        j = job(lambda tap: tapping(tap, peck_mm=2))
+        strokes, report = {}, None
+        with Simulation(**j.compile().setup("top").simulation_options()) as sim:
+            for update in sim.run_operations():
+                motion = getattr(update, "motion", None)
+                if motion is not None and motion["kind"] == "tap":
+                    c = motion["curve"]
+                    self.assertEqual(c["start"][:2], c["end"][:2])
+                    self.assertEqual(motion["feed_mm_min"], 600)
+                    strokes.setdefault(tuple(c["start"][:2]), []).append((c["start"][2], c["end"][2]))
+                elif getattr(update, "stage", None) == "end" and update.operation == "tap":
+                    report = update.report
+        # Every stroke starts at the R plane (Z 11) and comes back to it; each goes one peck deeper.
+        whole = [(11, 8), (8, 11), (11, 6), (6, 11), (11, 4), (4, 11)]
+        self.assertEqual(strokes, {(8.0, 8.0): whole, (20.0, 8.0): whole})
+        self.assertEqual((report["peck_mm"], report["strokes"], report["completed_holes"]), (2, 6, 2))
+
+        # Posted for LinuxCNC as repeated G33.1 (each starts at the spindle's index, so the passes line up), and
+        # the posted program is read back and compared with the plan like any other.
+        nc = posted_text(j, machine(j))
+        self.assertEqual(
+            [line for line in nc if line.startswith("G33.1")], ["G33.1 Z8 K1", "G33.1 Z6 K1", "G33.1 Z4 K1"] * 2
+        )
+        self.assertNotIn("G33.1 Z8 K1", posted_text(job(tapping), machine(job(tapping))))
+        # No move between the strokes of one hole: the tap re-enters from where it came out.
+        first = nc.index("G33.1 Z8 K1")
+        self.assertEqual(
+            [line for line in nc[first : first + 6] if not line.startswith(";")],
+            ["G33.1 Z8 K1", "G33.1 Z6 K1", "G33.1 Z4 K1"],
+        )
+
+        # A canned cycle is not documented to start at the spindle's index: refused by name.
+        g84 = GCodeDialect.linuxcnc().with_commands(tap_cycle="G84", tap_synchronized=None)
+        with self.assertRaisesRegex(Exception, "the operation asks for peck tapping.*leave peck_mm out"):
+            posted_text(j, machine(j, dialect=g84))
+        # Without pecks the same machine taps as before.
+        plain = job(tapping)
+        self.assertEqual(sum(line.startswith("G84") for line in posted_text(plain, machine(plain, dialect=g84))), 2)
+
+    def test_peck_tapping_edges(self):
+        # A peck deeper than the thread is one stroke; a last peck is never a sliver; a bad peck is refused.
+        for peck, bottoms in ((7, [4]), (6, [4]), (5.9999999, [4]), (4, [6, 4]), (2.5, [7.5, 5, 4])):
+            j = job(lambda tap: tapping(tap, peck_mm=peck))
+            found = []
+            with Simulation(**j.compile().setup("top").simulation_options()) as sim:
+                for update in sim.run_operations():
+                    motion = getattr(update, "motion", None)
+                    if motion is not None and motion["kind"] == "tap" and motion["curve"]["start"][0] == 8:
+                        if motion["curve"]["end"][2] < motion["curve"]["start"][2]:
+                            found.append(motion["curve"]["end"][2])
+            self.assertEqual(found, bottoms, peck)
+        self.assertNotIn("peck_mm", tapping(tools()[1]).to_dict())
+        for peck in (0, -1):
+            j = job(lambda tap: tapping(tap, peck_mm=peck))
+            with Simulation(**j.compile().setup("top").simulation_options()) as sim:
+                with self.assertRaisesRegex(SimulationError, "peck_mm .* must be positive"):
+                    list(sim.run_operations())
+
     def test_shallow_drill_is_refused_before_the_tap_goes_down(self):
         drill, tap = tools()
         config = dict(

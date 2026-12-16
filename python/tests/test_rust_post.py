@@ -173,6 +173,13 @@ class RustPostTest(unittest.TestCase):
         g84 = GCodeDialect.linuxcnc().with_commands(tap_cycle="G84", tap_synchronized=None)
         rust = self.assert_same(j, machine(j, dialect=g84))
         self.assertIn("G84 ", rust["program"])
+        # Peck tapping (#32): the same repeated G33.1 strokes from both posts, and the same refusal for a canned cycle.
+        pecked = job(lambda tap: tapping(tap, peck_mm=2))
+        rust = self.assert_same(pecked, machine(pecked))
+        self.assertEqual(rust["program"].count("G33.1 Z8 K1\n"), 2)
+        self.assertEqual(rust["program"].count("G33.1 Z4 K1\n"), 2)
+        with self.assertRaisesRegex(Exception, "the operation asks for peck tapping"):
+            post_job(post_job_input(pecked, "top", machine=machine(pecked, dialect=g84), accept=("unchecked_machine",)))
 
     def test_cutter_compensation(self):
         from test_cutter_compensation import job, machine

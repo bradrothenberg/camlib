@@ -919,6 +919,11 @@ class Tapping:
     retract_z_mm: float | None = None
     feed_z_mm: float | None = None
     hand: str = field(default="right", kw_only=True)
+    # Peck tapping (#32): each hole is tapped in steps this deep, counted from the stock top around it. Every peck
+    # is a whole synchronized stroke from the R plane and back, the next re-entering the thread and going one peck
+    # deeper. Posted only for a controller documented to start each synchronized tapping move at the spindle's
+    # index (LinuxCNC G33.1); any other post refuses it. None: one stroke to depth.
+    peck_mm: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "centers_mm", _freeze_hole_centers(self.centers_mm))
@@ -930,7 +935,7 @@ class Tapping:
         result.update(kind="tapping", tool=getattr(self.tool, "id", self.tool))
         if result["hand"] == "right":
             result.pop("hand")
-        for key in ("retract_z_mm", "feed_z_mm", "bottom_clearance_mm"):
+        for key in ("retract_z_mm", "feed_z_mm", "bottom_clearance_mm", "peck_mm"):
             if result[key] is None:
                 result.pop(key)
         return result

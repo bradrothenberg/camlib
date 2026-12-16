@@ -78,6 +78,16 @@ pub struct TappingOperation {
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
+    /// Peck tapping (#32): each hole is tapped in steps this deep, counted
+    /// from the stock top around the hole. Every peck is a whole
+    /// synchronized stroke from the R plane and back to it (the chips leave
+    /// with the tap), the next one re-entering the thread already cut and
+    /// going one peck deeper. A post writes them only for a controller
+    /// documented to start each synchronized tapping move at the spindle's
+    /// index, so that the passes line up; any other refuses them. None: one
+    /// stroke to depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peck_mm: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -93,6 +103,12 @@ pub struct TappingReport {
     pub proven_open_radius_mm: f64,
     pub completed_holes: usize,
     pub stock_model: &'static str,
+    /// With `peck_mm`: the peck, and the tapping strokes made so far (each
+    /// in and out of the hole once).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peck_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strokes: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,6 +131,10 @@ pub struct TappingPlan {
     report: TappingReport,
     move_depth: Option<crate::reach::MoveDepth>,
     admitted_stock: Option<(u64, ToolAssembly)>,
+    /// The stock top around each hole (pecks count from it) and the depth
+    /// the current hole's thread has reached.
+    tops: Vec<f64>,
+    reached: f64,
 }
 
 fn part_label(part: &crate::verification::Part) -> String {
@@ -196,6 +216,13 @@ impl TappingPlan {
                     format!("bottom_clearance_mm {clearance} must not be negative"),
                 ),
                 (
+                    op.peck_mm.is_none_or(|q| q.is_finite() && q > guard && q <= 1e6),
+                    format!(
+                        "peck_mm {:?} must be positive (leave it out to tap each hole in one stroke)",
+                        op.peck_mm
+                    ),
+                ),
+                (
                     op.depth_z_mm - clearance >= spec.min_mm[2] && op.depth_z_mm < spec.max_mm[2],
                     format!(
                         "depth_z_mm {} (less bottom clearance {clearance}) must be within the stock Z range {}..{}",
@@ -225,6 +252,7 @@ impl TappingPlan {
             drained: false,
         };
         core.validate(assembly, r, cancel)?;
+        let mut tops = vec![spec.max_mm[2]; core.centers.len()];
         let (heights, move_depth) = match stock {
             None => {
                 crate::heights::require(
@@ -254,6 +282,7 @@ impl TappingPlan {
                         return Err("hole planning cancelled".into());
                     }
                     let hole_top = stock.highest_within_box(c, c, r + 2. * guard, cancel)?;
+                    tops[idx] = hole_top;
                     cutter_top = cutter_top.max(hole_top);
                     if hole_top - op.depth_z_mm > def.cutting_length_mm - guard {
                         return Err(crate::reach::ReachRefusal::cutting_length(
@@ -368,6 +397,8 @@ impl TappingPlan {
             proven_open_radius_mm: (r - cell).max(r / 2.),
             completed_holes: 0,
             stock_model: "tap as its drill (minor) diameter: thread flanks stay in the stock (conservative)",
+            peck_mm: op.peck_mm,
+            strokes: op.peck_mm.map(|_| 0),
         };
         Ok(Self {
             core,
@@ -378,6 +409,8 @@ impl TappingPlan {
             report,
             move_depth,
             admitted_stock: stock.map(|s| (s.identity(), assembly.clone())),
+            reached: tops.first().copied().unwrap_or(spec.max_mm[2]),
+            tops,
         })
     }
     pub fn report(&self) -> &TappingReport {
@@ -461,22 +494,34 @@ impl TappingPlan {
                             self.hole, c[0], c[1]
                         ));
                     }
+                    self.reached = self.tops[self.hole].min(r_plane);
                     (
                         self.core.line([c[0], c[1], r_plane]),
                         MoveKind::Rapid,
                         Phase::Down,
                     )
                 }
-                Phase::Down => (
-                    self.core.line([c[0], c[1], self.op.depth_z_mm]),
-                    MoveKind::Tap,
-                    Phase::Up,
-                ),
-                Phase::Up => (
-                    self.core.line([c[0], c[1], r_plane]),
-                    MoveKind::Tap,
-                    Phase::Rise,
-                ),
+                Phase::Down => {
+                    // One stroke to depth, or the next peck: a peck that
+                    // would leave less than the guard is the last.
+                    let depth = self.op.depth_z_mm;
+                    let to = match self.op.peck_mm {
+                        Some(peck) if self.reached - peck > depth + 16. * self.op.tolerance_mm => {
+                            self.reached - peck
+                        }
+                        _ => depth,
+                    };
+                    (self.core.line([c[0], c[1], to]), MoveKind::Tap, Phase::Up)
+                }
+                Phase::Up => {
+                    // `p` is the bottom of the stroke just made.
+                    let done = p[2] <= self.op.depth_z_mm;
+                    (
+                        self.core.line([c[0], c[1], r_plane]),
+                        MoveKind::Tap,
+                        if done { Phase::Rise } else { Phase::Down },
+                    )
+                }
                 Phase::Rise => {
                     self.hole += 1;
                     self.report.completed_holes += 1;
@@ -494,6 +539,7 @@ impl TappingPlan {
                 }
                 Phase::Done => unreachable!(),
             };
+            let curve_end_z = curve.end()[2];
             let motion = self
                 .core
                 .emit_checked(curve, kind, self.core.feed, stock, |motion| {
@@ -504,6 +550,12 @@ impl TappingPlan {
                     }
                     Ok(())
                 })?;
+            if self.phase == Phase::Down {
+                self.reached = curve_end_z;
+                if let Some(strokes) = &mut self.report.strokes {
+                    *strokes += 1;
+                }
+            }
             self.phase = next;
             if let Some(motion) = motion {
                 return Ok(Some(motion));

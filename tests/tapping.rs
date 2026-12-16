@@ -24,6 +24,7 @@ fn tap_tool() -> ToolAssembly {
 }
 fn operation() -> TappingOperation {
     TappingOperation {
+        peck_mm: None,
         limits: None,
         id: "tap".into(),
         tool: "m5".into(),
@@ -581,4 +582,45 @@ fn an_unrelated_stock_at_the_same_generation_must_prove_tapping_clearance() {
     let equivalent = Stock::from_snapshot(clear.snapshot()).unwrap();
     let first = plan.next_motion_with_stock(&equivalent, &|| false).unwrap().unwrap();
     assert_eq!(first.id, 1);
+}
+
+// #32: with `peck_mm` each hole is tapped in whole strokes from the R plane
+// and back, each one peck deeper from the stock top, the last to depth.
+#[test]
+fn peck_tapping_makes_whole_strokes_one_peck_deeper_each() {
+    let top = fixture().stock.height().unwrap().max_mm[2];
+    let mut stock = drilled(2.);
+    let mut op = operation();
+    op.peck_mm = Some(2.);
+    let (motions, plan) = run_op(&mut stock, op).unwrap();
+    let taps: Vec<_> = motions.iter().filter(|m| m.kind == MoveKind::Tap).collect();
+    let mut bottoms = vec![];
+    for pair in taps.chunks(2) {
+        let (down, up) = (&pair[0], &pair[1]);
+        assert_eq!(down.curve.start()[2], 10.5);
+        assert_eq!(up.curve.start(), down.curve.end());
+        assert_eq!(up.curve.end(), down.curve.start());
+        assert_eq!(down.feed_mm_min, Some(400.));
+        assert_eq!(up.feed_mm_min, Some(400.));
+        bottoms.push(down.curve.end()[2]);
+    }
+    let mut expected = vec![];
+    let mut z = top;
+    while z - 2. > 5. + 1e-9 {
+        z -= 2.;
+        expected.push(z);
+    }
+    expected.push(5.);
+    assert!(expected.len() > 1);
+    assert_eq!(bottoms, [expected.clone(), expected.clone()].concat());
+    assert_eq!(plan.report().strokes, Some(2 * expected.len()));
+    assert_eq!(plan.report().completed_holes, 2);
+    // Without it: one stroke a hole, and no stroke count in the report.
+    let (motions, plan) = run(&mut drilled(2.)).unwrap();
+    assert_eq!(motions.iter().filter(|m| m.kind == MoveKind::Tap).count(), 4);
+    assert_eq!(plan.report().strokes, None);
+    // Refused: a peck that is not positive.
+    let mut bad = operation();
+    bad.peck_mm = Some(0.);
+    assert!(run_op(&mut drilled(2.), bad).err().unwrap().contains("peck_mm"));
 }

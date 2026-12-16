@@ -1537,6 +1537,31 @@ is tapped from the R plane (`feed_z_mm`, default the retract height) to
 - The tap is modeled by its drill diameter, so the stock keeps the thread
   flanks (conservative). Feed limits that would change the synchronized feed
   are refused.
+- `retract_z_mm` is the height of the rapid travel between holes (default
+  the clearance height). Set at the R plane it saves the climb and descent
+  at every hole, and is checked like the R plane against the stock between
+  the holes and the whole tool assembly. On the benchmark's two holes under
+  a 30 mm clearance height (`tapping-clearance-travel` against
+  `tapping-r-plane-travel`): rapid travel 100 to 62 mm, cycle 4.444 to
+  3.862 s.
+- `peck_mm` (#32, unset by default) taps each hole in steps that deep,
+  counted from the stock top around the hole, for a deep thread whose chips
+  must come out. Every peck is a whole synchronized stroke from the R plane
+  and back to it, so the chips leave with the tap; the next stroke re-enters
+  the thread already cut and goes one peck deeper, and the last goes to
+  `depth_z_mm`. The report gives `peck_mm` and `strokes`.
+  - The tap must re-enter its own thread, so the strokes are written only
+    for a controller documented to start every synchronized tapping move at
+    the same spindle position. LinuxCNC does: "Spindle-synchronized motions
+    wait for spindle index, so multiple passes line up"
+    ([G-code reference, G33.1 Rigid Tapping](https://linuxcnc.org/docs/html/gcode/g-code.html)).
+    The post writes one `G33.1` for each stroke, and the decoder reads each
+    back.
+  - A machine that taps with a canned cycle (`tap_cycle`, `G84`/`G74`)
+    refuses `peck_mm` by name: nothing it declares says a second cycle in
+    the same hole starts in phase with the first.
+  - It takes longer, as any peck does: 3.533 to 6.813 s on the benchmark's
+    two holes with 2 mm pecks (`tapping` against `tapping-peck`).
 
 ## Thread milling: `ThreadMilling`
 

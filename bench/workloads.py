@@ -459,6 +459,42 @@ def _tapping():
     return _options(t.job(t.tapping))
 
 
+def _tapping_with(clearance=12, **overrides):
+    """The tapping job's two holes (#32) drilled and tapped under another clearance height, with other Tapping
+    values: travel between the holes at the clearance height or at the R plane, and peck tapping."""
+
+    def build():
+        import camlib
+        import test_tapping as t
+
+        drill, tap = t.tools()
+        ops = (
+            camlib.Drilling(
+                "drill",
+                drill,
+                t.HOLES,
+                0.5,
+                clearance,
+                tool_number=1,
+                length_register=1,
+                feed_mm_min=150,
+                retract_feed_mm_min=600,
+                spindle_rpm=6000,
+                coolant="flood",
+            ),
+            t.tapping(tap, clearance_z_mm=clearance, **overrides),
+        )
+        return dict(
+            stock=camlib.StockSpec((0, 0, 0), (28, 16, 10), 0.1),
+            tools=(drill, tap),
+            operations=ops,
+            revision="bench",
+            initial_position_mm=(0, 0, clearance),
+        )
+
+    return build
+
+
 def _slot():
     return _options(_support("trochoidal_slot").slot_job())
 
@@ -1256,6 +1292,27 @@ WORKLOADS = (
         "Drill then rigid-tap two holes",
         {"drill": ("Drilling", 29), "tap": ("Tapping", 32)},
         _tapping,
+    ),
+    Workload(
+        "tapping-clearance-travel",
+        "mill",
+        "The same two holes tapped under a 30 mm clearance height, travelling between them at it",
+        {"drill": ("Drilling", 29), "tap": ("Tapping", 32)},
+        _tapping_with(30),
+    ),
+    Workload(
+        "tapping-r-plane-travel",
+        "mill",
+        "The same, travelling between the holes at the R plane (checked against the stock)",
+        {"drill": ("Drilling", 29), "tap": ("Tapping", 32)},
+        _tapping_with(30, retract_z_mm=11),
+    ),
+    Workload(
+        "tapping-peck",
+        "mill",
+        "The two holes tapped in 2 mm pecks, each a whole stroke from the R plane",
+        {"drill": ("Drilling", 29), "tap": ("Tapping", 32)},
+        _tapping_with(peck_mm=2),
     ),
     Workload(
         "thread-milling",

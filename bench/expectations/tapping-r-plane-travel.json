@@ -1,0 +1,37 @@
+{
+  "name": "tapping-r-plane-travel",
+  "operations": {
+    "drill": {
+      "air_cut_mm": 59.0,
+      "cut_mm": 80.0,
+      "cycle_seconds_exact_stop": 15.34,
+      "cycle_seconds_tangent": 15.34,
+      "link_mm": 0.0,
+      "moves": 8,
+      "plunges": 2,
+      "rapid_mm": 61.314,
+      "removed_mm3": 313.002,
+      "retracts": 2
+    },
+    "tap": {
+      "air_cut_mm": 28.0,
+      "cut_mm": 28.0,
+      "cycle_seconds_exact_stop": 3.862,
+      "cycle_seconds_tangent": 3.862,
+      "link_mm": 0.0,
+      "moves": 8,
+      "plunges": 0,
+      "rapid_mm": 62.0,
+      "removed_mm3": 0.0,
+      "retracts": 1
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 19.203,
+    "cycle_seconds_tangent": 19.203,
+    "material": null,
+    "moves": 16,
+    "post_error": null,
+    "posted_blocks": 47
+  }
+}
