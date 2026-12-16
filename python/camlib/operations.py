@@ -2144,6 +2144,14 @@ class RestRoughing(Roughing):
     rest_tolerance_mm: float = 0.01
 
 
+def _rows_by_area(result):
+    value = result.pop("rows_by_area")
+    if type(value) is not bool:
+        raise ValueError("rows_by_area must be a boolean")
+    if value:
+        result["rows_by_area"] = True
+
+
 def _wall_passes(result):
     value = result.pop("wall_passes")
     if value is not None:
@@ -2195,6 +2203,12 @@ class Pocket:
     # Passes along the walls after each depth's clearing (#638): WallPasses(count, stepover_mm), the outermost first
     # and the last at radial_allowance_mm. None: one wall pass.
     wall_passes: WallPasses | None = field(default=None, kw_only=True)
+    # Cut the raster rows area by area (#25): after each row piece the tool
+    # steps to the nearest uncut piece a stepover link reaches, so the rows
+    # beside an island are cut in one stay-down run on each side instead of
+    # lifting over the island on every row. The same pieces are cut; the
+    # report's row_runs counts the runs. False: row by row across the pocket.
+    rows_by_area: bool = field(default=False, kw_only=True)
 
     def to_dict(self):
         # Avoid deep-copying arbitrary CAD source objects through asdict.
@@ -2217,6 +2231,7 @@ class Pocket:
             if result[key] is None:
                 result.pop(key)
         _wall_passes(result)
+        _rows_by_area(result)
         return result
 
 
@@ -2315,6 +2330,7 @@ class AdaptivePocket(Pocket):
             pocket["entry"] = self.entry.to_dict() if hasattr(self.entry, 'to_dict') else self.entry
         # Refused by the planner when given: an adaptive pocket clears its own way to the walls.
         _wall_passes(pocket)
+        _rows_by_area(pocket)
         result = dict(
             pocket,
             kind="adaptive_pocket",

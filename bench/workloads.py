@@ -243,6 +243,16 @@ def _pocket():
     return _options(_support("pocket").cadquery_job())
 
 
+def _pocket_rows_by_area():
+    """The pocket job with its rows cut area by area (#25)."""
+    from dataclasses import replace
+
+    config = _pocket()
+    *before, op = config["operations"]
+    config["operations"] = (*before, replace(op, rows_by_area=True))
+    return config
+
+
 def _pocket_target():
     config = _pocket()
     op = config["operations"][-1]
@@ -1062,6 +1072,14 @@ WORKLOADS = (
         _pocket_target,
     ),
     Workload(
+        "pocket-rows-by-area",
+        "mill",
+        "The same pocket with its rows cut area by area: one stay-down run each side of the island",
+        {"clear-pocket": ("Pocket", 25)},
+        _pocket_rows_by_area,
+        _pocket_target,
+    ),
+    Workload(
         "rest-pocket",
         "mill",
         "Face, 4 mm pocket, 2 mm rest pocket",
@@ -1376,6 +1394,15 @@ WORKLOADS = (
         "Pocket around a round island, 0.4 mm stepover, 0.25 mm stepdown",
         {"clear-pocket": ("Pocket", 25)},
         _dense(_pocket, stepover_mm=0.4, stepdown_mm=0.25),
+        _pocket_target,
+        tags=("dense",),
+    ),
+    Workload(
+        "pocket-dense-rows-by-area",
+        "mill",
+        "The dense pocket with its rows cut area by area",
+        {"clear-pocket": ("Pocket", 25)},
+        _dense(_pocket_rows_by_area, stepover_mm=0.4, stepdown_mm=0.25),
         _pocket_target,
         tags=("dense",),
     ),

@@ -58,6 +58,7 @@ fn stock() -> StockSpec {
 fn operation(r: PlanarRegion) -> PocketOperation {
     PocketOperation {
         wall_passes: None,
+        rows_by_area: false,
         max_stay_down_mm: None,
         link_feed_mm_min: None,
         limits: None,
@@ -1295,4 +1296,69 @@ fn pocket_links_proven_clear_take_the_link_feed_and_cut_nothing() {
     op.link_feed_mm_min = Some(3000.);
     let stockless = PocketPlan::prepare(op, &tool(), &stock(), [0., 0., 12.], 1, &cancel);
     assert!(stockless.err().unwrap().contains("proven against committed stock"));
+}
+
+// #25: `rows_by_area` cuts the rows beside an island in one stay-down run on
+// each side. Checked from the motions and the region's own numbers: the same
+// row pieces at every depth (as undirected segments), fewer plunges, and every
+// link a stepover link that keeps the cutter off the island.
+#[test]
+fn rows_by_area_cuts_each_side_of_an_island_in_one_run() {
+    let run = |on: bool| {
+        let mut op = operation(region());
+        op.rows_by_area = on;
+        let mut p = plan(op);
+        let motions = drain(&mut p);
+        (motions, p.report().row_runs)
+    };
+    let (plain, plain_runs) = run(false);
+    let (ordered, runs) = run(true);
+    assert_eq!(plain_runs, None);
+    assert_eq!(runs, Some(2));
+    let cuts = |motions: &[Motion]| {
+        let mut found: Vec<[i64; 5]> = motions
+            .iter()
+            .filter(|m| m.kind == MoveKind::Cut)
+            .filter_map(|m| match m.curve {
+                Curve::Line { start, end } => {
+                    let scaled = |p: Vec3| [(p[0] * 1e6).round() as i64, (p[1] * 1e6).round() as i64];
+                    let (a, b) = (scaled(start), scaled(end));
+                    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                    Some([(start[2] * 1e6).round() as i64, a[0], a[1], b[0], b[1]])
+                }
+                _ => None,
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(cuts(&plain), cuts(&ordered));
+    let count = |motions: &[Motion], kind: MoveKind| motions.iter().filter(|m| m.kind == kind).count();
+    assert!(count(&ordered, MoveKind::Plunge) < count(&plain, MoveKind::Plunge));
+    assert!(count(&ordered, MoveKind::Retract) < count(&plain, MoveKind::Retract));
+    assert!(count(&ordered, MoveKind::Link) > count(&plain, MoveKind::Link));
+    // The island (7..13 x 5..11) grown by the cutter radius: no link's centre
+    // line may enter its interior (Liang-Barsky clipping of the segment).
+    let (low, high) = ([5. + 1e-6, 3. + 1e-6], [15. - 1e-6, 13. - 1e-6]);
+    for m in ordered.iter().filter(|m| m.kind == MoveKind::Link) {
+        let Curve::Line { start, end } = m.curve else {
+            panic!("a link that is not a line")
+        };
+        assert_eq!(start[2], end[2]);
+        let length = ((end[0] - start[0]).powi(2) + (end[1] - start[1]).powi(2)).sqrt();
+        assert!(length <= 4. * 1.5 + 1e-9, "a link longer than four stepovers: {length}");
+        let (mut enter, mut leave) = (0f64, 1f64);
+        let mut outside = false;
+        for axis in 0..2 {
+            let d = end[axis] - start[axis];
+            if d == 0. {
+                outside |= start[axis] <= low[axis] || start[axis] >= high[axis];
+            } else {
+                let (a, b) = ((low[axis] - start[axis]) / d, (high[axis] - start[axis]) / d);
+                enter = enter.max(a.min(b));
+                leave = leave.min(a.max(b));
+            }
+        }
+        assert!(outside || enter >= leave, "a link crosses the island: {start:?} -> {end:?}");
+    }
 }

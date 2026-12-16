@@ -15,6 +15,7 @@ fn fixture() -> StreamManifest {
 fn operation(top: f64, adaptive: bool) -> Operation {
     let pocket = PocketOperation {
         wall_passes: None,
+        rows_by_area: false,
         max_stay_down_mm: None,
         link_feed_mm_min: None,
         limits: None,

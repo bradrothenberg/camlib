@@ -115,6 +115,102 @@ impl<C: CancelSignal> Scheduler<'_, C> {
     }
 }
 impl PocketPlan {
+    /// `rows_by_area` (#25): reorder the raster row pieces so that each is
+    /// followed by the nearest uncut piece a stepover link reaches (at most
+    /// four stepovers away and fitting the region whole,
+    /// `link_geometry_fits`, as a straight line or as the two legs of
+    /// `stepover_legs`: exactly what the emission then links by), entered
+    /// at its nearer end. Where no piece is in reach the next
+    /// run starts at the first uncut piece in row order. Deterministic: the
+    /// shortest step wins, then the earlier piece. The boundary passes keep
+    /// their place after the rows.
+    /// The corners of a stepover link from `a` to `b` in legs along the axes
+    /// (`rows_by_area`), each leg fitting the region whole
+    /// (`link_geometry_fits`). Beside a curved island the straight line
+    /// between two row ends is a chord of the wall's offset and would cut
+    /// into the wall. Tried in this order: one corner (along one axis, then
+    /// the other); then two, the crossing between the rows moved back from
+    /// the nearer row end by an eighth, a quarter, a half and one stepover,
+    /// to either side (where the two row ends straddle the island's widest
+    /// point no single corner stays outside it). None: no such link fits.
+    pub(super) fn stepover_legs(&self, a: Point, b: Point) -> Option<Vec<Point>> {
+        let fits = |path: &[Point]| {
+            path.windows(2)
+                .all(|w| w[0] == w[1] || self.link_geometry_fits(w[0], w[1]))
+        };
+        for corner in [[a[0], b[1]], [b[0], a[1]]] {
+            if corner != a && corner != b && fits(&[a, corner, b]) {
+                return Some(vec![corner]);
+            }
+        }
+        for part in [0.125, 0.25, 0.5, 1.] {
+            let back = part * self.operation.stepover_mm;
+            for x in [a[0].min(b[0]) - back, a[0].max(b[0]) + back] {
+                let (p, q) = ([x, a[1]], [x, b[1]]);
+                if fits(&[a, p, q, b]) {
+                    return Some(vec![p, q]);
+                }
+            }
+        }
+        None
+    }
+    pub(super) fn order_rows_by_area(&mut self, cancel: &impl CancelSignal) -> Result<(), String> {
+        let n = self.report.raster_strokes;
+        let reach = 4. * self.operation.stepover_mm;
+        // Rows are built in ascending Y, so the pieces in reach of a point
+        // are one index range.
+        let ys: Vec<f64> = self.strokes[..n].iter().map(|s| s.a[1]).collect();
+        if self.strokes[..n]
+            .iter()
+            .any(|s| s.arc.is_some() || s.a[1] != s.b[1])
+            || ys.windows(2).any(|w| w[0] > w[1])
+        {
+            return Err("rows_by_area expected raster rows in ascending Y".into());
+        }
+        let mut left: Vec<Option<Stroke>> = self.strokes[..n].iter().copied().map(Some).collect();
+        let mut order = Vec::with_capacity(n);
+        let mut first = 0;
+        let mut runs = 0;
+        while order.len() < n {
+            while left[first].is_none() {
+                first += 1;
+            }
+            let mut s = left[first].take().ok_or("rows_by_area lost a row piece")?;
+            runs += 1;
+            loop {
+                if cancel.is_cancelled() {
+                    return Err("pocket planning cancelled".into());
+                }
+                order.push(s);
+                let from = s.b;
+                let low = ys.partition_point(|&y| y < from[1] - reach);
+                let high = ys.partition_point(|&y| y <= from[1] + reach);
+                let mut best = None::<(f64, usize, Stroke)>;
+                for i in low..high {
+                    let Some(piece) = left[i] else { continue };
+                    for candidate in [piece, piece.reversed()] {
+                        let length = norm(from, candidate.a);
+                        if length <= reach
+                            && best.is_none_or(|(old, _, _)| length < old)
+                            && (self.link_geometry_fits(from, candidate.a)
+                                || self.stepover_legs(from, candidate.a).is_some())
+                        {
+                            best = Some((length, i, candidate));
+                        }
+                    }
+                }
+                let Some((_, i, next)) = best else { break };
+                left[i] = None;
+                s = next;
+            }
+        }
+        self.strokes[..n].copy_from_slice(&order);
+        self.report.row_runs = Some(runs);
+        self.report.diagnostics.push(format!(
+            "rows by area: the {n} row pieces of a depth are cut in {runs} stay-down runs joined by stepover links"
+        ));
+        Ok(())
+    }
     /// Apply only to untouched native roughing layers. The option lives in the
     /// authored RoughingClearing, so semantic caches distinguish the policy.
     pub(crate) fn with_routing(

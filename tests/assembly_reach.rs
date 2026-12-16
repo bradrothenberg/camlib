@@ -94,6 +94,7 @@ fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> PlanarRegion {
 fn pocket(region: PlanarRegion, clearance: f64) -> Operation {
     Operation::Pocket(PocketOperation {
         wall_passes: None,
+        rows_by_area: false,
         max_stay_down_mm: None,
         link_feed_mm_min: None,
         limits: None,

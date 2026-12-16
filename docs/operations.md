@@ -268,6 +268,35 @@ these tools. Contour supports exterior air entry without tabs.
   to `max_stay_down_mm` (0: always leave). A `feed_z_mm` just above the stock
   makes leaving cheap: in a corner rest pass after a 6 mm pocket it cut
   feed-rate links from 2178 mm to 58 mm.
+- `rows_by_area=True` (`Pocket`, off by default; #25) cuts the raster rows
+  area by area. By default each row is cut whole before the next, so a row
+  an island splits is finished with a lift over the island: one retract and
+  one plunge for every such row at every depth. With `rows_by_area`, after
+  each row piece the tool steps to the nearest uncut piece a stepover link
+  reaches, so the rows beside an island are cut in one stay-down run on each
+  side (the zigzag decomposition of M. Held, *On the Computational Geometry
+  of Pocket Machining*, LNCS 500, 1991). Where no piece is in reach, the
+  next run starts at the first uncut piece in row order.
+  - The row pieces cut, their heights and the wall passes are the same;
+    only the order and sense of the pieces change, and the stock removed is
+    identical.
+  - A link is the stepover link every pocket uses: at most four stepovers
+    between its ends and inside the region whole (the cutter, the radial
+    allowance and the construction guards, from the original boundary).
+    Beside a curved island the straight line between two row ends is a chord
+    of the wall's offset and would cut into the wall, so there the link goes
+    in legs along the axes: back along the row, across, and along the next
+    row, each leg checked the same way. A step no such link fits is a
+    retract, as before.
+  - The report gives `row_runs`, the stay-down runs at each depth.
+  - A `RestPocket` and an `AdaptivePocket` order their own passes and refuse
+    the option.
+  - Measured on the benchmark's pocket round a round island (`pocket`
+    against `pocket-rows-by-area`, same build): plunges 48 to 12, retracts
+    96 to 24, air cut 240.0 to 66.8 mm, rapid travel 897 to 348 mm, cycle
+    530.0 to 366.2 s; at a 0.4 mm stepover and 0.25 mm stepdown
+    (`pocket-dense`): plunges 1216 to 128, cycle 12328.7 to 7614.1 s. The
+    removed volume and the leftover bounds are the same in both.
 - `link_feed_mm_min` (`Pocket` and `RestPocket`, unset by default; #645):
   a horizontal link at depth feeds at this rate where it is proven clear of
   stock. That is either wholly outside the stock's box with the whole tool

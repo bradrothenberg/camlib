@@ -287,6 +287,17 @@ pub struct PocketOperation {
     /// None or one pass: the single wall pass at the radial allowance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_passes: Option<crate::contour::WallPasses>,
+    /// Cut the raster rows area by area (#25): after each row piece the
+    /// tool steps to the nearest uncut piece its ordinary stepover link
+    /// reaches (the same length limit and the same whole-segment fit check
+    /// as every stepover link), so the rows beside an island are cut in one
+    /// stay-down run on each side instead of lifting over the island on
+    /// every row (the zigzag decomposition of M. Held, On the Computational
+    /// Geometry of Pocket Machining, LNCS 500, 1991). The pieces cut and
+    /// their heights are unchanged; only their order and sense change.
+    /// False: row by row across the whole pocket.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rows_by_area: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -606,6 +617,11 @@ pub struct PocketReport {
     /// Passes along the walls at each depth, when more than one (#638).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_passes: Option<u32>,
+    /// With `rows_by_area`: the stay-down runs the raster rows of one depth
+    /// are cut in (each starts with an entry; the pieces of a run are joined
+    /// by stepover links).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_runs: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2115,6 +2131,7 @@ impl PocketPlan {
             rest_merged_pieces: 0,
             rest_long_links: 0,
             wall_passes: op.wall_passes.map(|w| w.count).filter(|c| *c > 1),
+            row_runs: None,
             depth_passes: passes,
             target_z_mm: target,
             xy_strokes: strokes.len(),
@@ -2210,6 +2227,16 @@ impl PocketPlan {
                     result.radius + result.operation.radial_allowance_mm
                 ));
             }
+        }
+        if result.operation.rows_by_area {
+            if !matches!(mode, GuideMode::Raster(_)) || result.operation.rest_tolerance_mm.is_some()
+            {
+                return Err(format!(
+                    "pocket {}: rows_by_area orders the raster rows of a Pocket; this operation orders its own passes, so leave it out",
+                    result.operation.id
+                ));
+            }
+            result.order_rows_by_area(cancel)?;
         }
         if guide_radius.is_none()
             // A Region plan belongs to a planner that certifies and enters
@@ -3407,6 +3434,15 @@ impl PocketPlan {
                         || self.report.empty_cuts.is_some())
                     && self.link_geometry_fits(a, s.a);
                 let mut link = fit && short;
+                // `rows_by_area`: where the straight stepover link does not
+                // fit (a chord of a curved island's offset), its legs.
+                let legs = (!link
+                    && short
+                    && self.operation.rows_by_area
+                    && self.position[2] == z
+                    && self.position != start)
+                    .then(|| self.stepover_legs(a, s.a))
+                    .flatten();
                 // Automatic: a sufficient feed-only saving. Retracting to the
                 // feed height and plunging back takes at least this long
                 // (above the feed height the tool moves at rapid).
@@ -3457,6 +3493,14 @@ impl PocketPlan {
                 }
                 if link {
                     self.queue_line(self.position, start, MoveKind::Link);
+                } else if let Some(legs) = legs {
+                    let mut from = self.position;
+                    for corner in legs {
+                        let corner = [corner[0], corner[1], z];
+                        self.queue_line(from, corner, MoveKind::Link);
+                        from = corner;
+                    }
+                    self.queue_line(from, start, MoveKind::Link);
                 } else if self.entries.is_some() {
                     let mut moves = self.helical_moves(s.a, z, stock, cancel)?;
                     if let Some(proof) = &mut self.report.empty_cuts {

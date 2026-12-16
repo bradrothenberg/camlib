@@ -271,6 +271,7 @@ fn zero_motion_operations_have_complete_reusable_entries() {
     let tool = m.tools[0].id.clone();
     m.operations.push(Operation::Pocket(PocketOperation {
         wall_passes: None,
+        rows_by_area: false,
         max_stay_down_mm: None,
         link_feed_mm_min: None,
         limits: None,

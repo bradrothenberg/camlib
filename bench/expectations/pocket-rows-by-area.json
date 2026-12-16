@@ -1,0 +1,34 @@
+{
+  "name": "pocket-rows-by-area",
+  "operations": {
+    "clear-pocket": {
+      "air_cut_mm": 66.776,
+      "cut_mm": 3213.538,
+      "cycle_seconds_exact_stop": 366.219,
+      "cycle_seconds_tangent": 366.179,
+      "link_mm": 202.553,
+      "moves": 340,
+      "plunges": 12,
+      "rapid_mm": 348.073,
+      "removed_mm3": 8697.589,
+      "retracts": 24
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 366.219,
+    "cycle_seconds_tangent": 366.179,
+    "material": {
+      "leftover_mm3": [
+        3.84,
+        537.611
+      ],
+      "overcut_mm3": [
+        0.0,
+        489.611
+      ]
+    },
+    "moves": 340,
+    "post_error": null,
+    "posted_blocks": 363
+  }
+}
