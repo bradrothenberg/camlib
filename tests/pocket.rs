@@ -1339,9 +1339,14 @@ fn rows_by_area_cuts_each_side_of_an_island_in_one_run() {
     assert!(count(&ordered, MoveKind::Plunge) < count(&plain, MoveKind::Plunge));
     assert!(count(&ordered, MoveKind::Retract) < count(&plain, MoveKind::Retract));
     assert!(count(&ordered, MoveKind::Link) > count(&plain, MoveKind::Link));
-    // The island (7..13 x 5..11) grown by the cutter radius: no link's centre
-    // line may enter its interior (Liang-Barsky clipping of the segment).
-    let (low, high) = ([5. + 1e-6, 3. + 1e-6], [15. - 1e-6, 13. - 1e-6]);
+    // The cutter (radius 2) stays off the island (7..13 x 5..11): the distance
+    // from a point to the rectangle is convex along a link, so its least
+    // value is found by ternary search.
+    let off_island = |p: [f64; 2]| {
+        let dx = (7. - p[0]).max(p[0] - 13.).max(0.);
+        let dy = (5. - p[1]).max(p[1] - 11.).max(0.);
+        dx.hypot(dy)
+    };
     for m in ordered.iter().filter(|m| m.kind == MoveKind::Link) {
         let Curve::Line { start, end } = m.curve else {
             panic!("a link that is not a line")
@@ -1349,18 +1354,22 @@ fn rows_by_area_cuts_each_side_of_an_island_in_one_run() {
         assert_eq!(start[2], end[2]);
         let length = ((end[0] - start[0]).powi(2) + (end[1] - start[1]).powi(2)).sqrt();
         assert!(length <= 4. * 1.5 + 1e-9, "a link longer than four stepovers: {length}");
-        let (mut enter, mut leave) = (0f64, 1f64);
-        let mut outside = false;
-        for axis in 0..2 {
-            let d = end[axis] - start[axis];
-            if d == 0. {
-                outside |= start[axis] <= low[axis] || start[axis] >= high[axis];
+        let at = |t: f64| {
+            off_island([
+                start[0] + t * (end[0] - start[0]),
+                start[1] + t * (end[1] - start[1]),
+            ])
+        };
+        let (mut low, mut high) = (0f64, 1f64);
+        for _ in 0..80 {
+            let (a, b) = (low + (high - low) / 3., high - (high - low) / 3.);
+            if at(a) <= at(b) {
+                high = b;
             } else {
-                let (a, b) = ((low[axis] - start[axis]) / d, (high[axis] - start[axis]) / d);
-                enter = enter.max(a.min(b));
-                leave = leave.min(a.max(b));
+                low = a;
             }
         }
-        assert!(outside || enter >= leave, "a link crosses the island: {start:?} -> {end:?}");
+        let nearest = at((low + high) / 2.).min(at(0.)).min(at(1.));
+        assert!(nearest >= 2. - 1e-4, "a link {nearest} mm from the island: {start:?} -> {end:?}");
     }
 }
