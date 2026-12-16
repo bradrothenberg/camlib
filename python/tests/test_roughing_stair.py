@@ -45,8 +45,8 @@ def stair(stepup_mm=None, **kind):
 
 class RoughingStairTest(unittest.TestCase):
     def test_step_up_layers_bring_the_stair_down_to_one_step_up(self):
-        # 2 mm stepdowns leave a stair of a whole stepdown on the slopes (and the 0.1 mm radial allowance, which
-        # stands 0.13 mm high on these walls).
+        # 2 mm stepdowns leave a stair of a whole stepdown on the slopes, and what the 0.1 mm radial allowance
+        # adds (the measure takes the highest point of the part under each cell, so it reads a little under).
         plain = stair(offset=True)
         self.assertGreater(plain, 2.0)
         self.assertLess(plain, 2.0 + 0.3)
