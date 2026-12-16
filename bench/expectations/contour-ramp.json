@@ -1,0 +1,34 @@
+{
+  "name": "contour-ramp",
+  "operations": {
+    "profile": {
+      "air_cut_mm": 16.0,
+      "cut_mm": 510.129,
+      "cycle_seconds_exact_stop": 53.439,
+      "cycle_seconds_tangent": 53.099,
+      "link_mm": 0.0,
+      "moves": 46,
+      "plunges": 36,
+      "rapid_mm": 48.07,
+      "removed_mm3": 2191.997,
+      "retracts": 4
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 53.439,
+    "cycle_seconds_tangent": 53.099,
+    "material": {
+      "leftover_mm3": [
+        0.0,
+        802.88
+      ],
+      "overcut_mm3": [
+        0.0,
+        434.163
+      ]
+    },
+    "moves": 46,
+    "post_error": null,
+    "posted_blocks": 69
+  }
+}

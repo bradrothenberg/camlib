@@ -389,6 +389,17 @@ def _contour():
     return _options(_support("contour").contour_job())
 
 
+def _contour_ramp():
+    """The contour job entering each loop down a ramp around it (#28): no plunge, and no entry repeated
+    at one point of the wall at every depth."""
+    import camlib
+
+    config = _contour()
+    (operation,) = config["operations"]
+    config["operations"] = (replace(operation, entry=camlib.RampEntry(angle_deg=3, feed_mm_min=600)),)
+    return config
+
+
 def _holes():
     return _options(_support("holes").hole_job())
 
@@ -1099,6 +1110,14 @@ WORKLOADS = (
         "Outer and inner walls of an annulus",
         {"profile": ("Contour", 28)},
         _contour,
+        _solid("contour"),
+    ),
+    Workload(
+        "contour-ramp",
+        "mill",
+        "The same walls entered down a 3 degree ramp around each loop",
+        {"profile": ("Contour", 28)},
+        _contour_ramp,
         _solid("contour"),
     ),
     Workload(
