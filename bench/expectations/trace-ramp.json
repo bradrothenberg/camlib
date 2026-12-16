@@ -1,0 +1,37 @@
+{
+  "name": "trace-ramp",
+  "operations": {
+    "engrave": {
+      "air_cut_mm": 1.0,
+      "cut_mm": 111.007,
+      "cycle_seconds_exact_stop": 12.073,
+      "cycle_seconds_tangent": 12.073,
+      "link_mm": 0.0,
+      "moves": 16,
+      "plunges": 9,
+      "rapid_mm": 7.657,
+      "removed_mm3": 123.999,
+      "retracts": 2
+    },
+    "engrave-open": {
+      "air_cut_mm": 1.5,
+      "cut_mm": 31.85,
+      "cycle_seconds_exact_stop": 5.473,
+      "cycle_seconds_tangent": 5.473,
+      "link_mm": 0.0,
+      "moves": 12,
+      "plunges": 2,
+      "rapid_mm": 23.708,
+      "removed_mm3": 45.625,
+      "retracts": 4
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 17.546,
+    "cycle_seconds_tangent": 17.546,
+    "material": null,
+    "moves": 28,
+    "post_error": null,
+    "posted_blocks": 59
+  }
+}
