@@ -300,6 +300,17 @@ def _roughing(**kind):
     return lambda: _options(_support("roughing").roughing_job(**kind))
 
 
+def _roughing_step_up(**kind):
+    """The roughing job with step-up layers 0.5 mm apart in each 2 mm stepdown (#27)."""
+
+    def build():
+        config = _roughing(**kind)()
+        config["operations"] = tuple(replace(op, stepup_mm=0.5) for op in config["operations"])
+        return config
+
+    return build
+
+
 def _roughing_target():
     return ("solid", _support("roughing").part().val())
 
@@ -1186,6 +1197,14 @@ WORKLOADS = (
         "3D offset roughing around a frustum",
         {"rough": ("Roughing", 27)},
         _roughing(offset=True),
+        _roughing_target,
+    ),
+    Workload(
+        "roughing-adaptive-step-up",
+        "mill",
+        "The same adaptive roughing with step-up layers 0.5 mm apart: the stair on the frustum a quarter as high",
+        {"rough": ("Roughing", 27)},
+        _roughing_step_up(adaptive=True),
         _roughing_target,
     ),
     Workload(

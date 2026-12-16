@@ -1,0 +1,49 @@
+{
+  "name": "roughing-adaptive-step-up",
+  "operations": {
+    "rough": {
+      "air_cut_mm": 4893.029,
+      "cut_mm": 18317.756,
+      "cycle_seconds_exact_stop": 2149.378,
+      "cycle_seconds_tangent": 2147.281,
+      "engagement": {
+        "cut_mm": 16501.008,
+        "entry_feed_mean_deg": 63.75,
+        "entry_feed_mm": 38.798,
+        "limit_deg": 41.41,
+        "link_mm": 640.897,
+        "link_none_share": 0.6638,
+        "max_deg": 41.0,
+        "mean_deg": 34.93,
+        "none_share": 0.0093,
+        "over_share": 0.0,
+        "under_10_20_share": 0.0435,
+        "under_20_share": 0.035,
+        "within_10_share": 0.9123
+      },
+      "link_mm": 640.897,
+      "moves": 6727,
+      "plunges": 92,
+      "rapid_mm": 774.956,
+      "removed_mm3": 5891.281,
+      "retracts": 184
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 2149.378,
+    "cycle_seconds_tangent": 2147.281,
+    "material": {
+      "leftover_mm3": [
+        903.349,
+        1380.151
+      ],
+      "overcut_mm3": [
+        0.0,
+        138.595
+      ]
+    },
+    "moves": 6727,
+    "post_error": null,
+    "posted_blocks": 6750
+  }
+}
