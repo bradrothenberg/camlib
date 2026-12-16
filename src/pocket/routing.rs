@@ -186,8 +186,8 @@ impl PocketPlan {
                 let low = ys.partition_point(|&y| y < from[1] - reach);
                 let high = ys.partition_point(|&y| y <= from[1] + reach);
                 let mut best = None::<(f64, usize, Stroke)>;
-                for i in low..high {
-                    let Some(piece) = left[i] else { continue };
+                for (i, piece) in left.iter().enumerate().take(high).skip(low) {
+                    let Some(piece) = *piece else { continue };
                     for candidate in [piece, piece.reversed()] {
                         let length = norm(from, candidate.a);
                         if length <= reach
