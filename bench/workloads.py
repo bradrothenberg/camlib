@@ -427,6 +427,19 @@ def _holes():
     return _options(_support("holes").hole_job())
 
 
+def _bored(build, name, **changes):
+    """A workload's job with other values on its Bore (#30)."""
+
+    def bored():
+        config = build()
+        config["operations"] = tuple(
+            replace(op, **changes) if getattr(op, "id", None) == name else op for op in config["operations"]
+        )
+        return config
+
+    return bored
+
+
 def _thread_milling(full_profile=False):
     import camlib
     import test_thread_milling as t
@@ -1385,6 +1398,27 @@ WORKLOADS = (
         "The same thread with a full-profile thread mill: one turn of one pitch a pass",
         {"bore": ("Bore", 30), "thread": ("ThreadMilling", 33)},
         lambda: _thread_milling(True),
+    ),
+    Workload(
+        "bore-spiral",
+        "mill",
+        "The thread-milling job's 12 mm bore on the spiral path (two rings a layer)",
+        {"bore": ("Bore", 30), "thread": ("ThreadMilling", 33)},
+        _bored(_thread_milling, "bore", path_strategy="spiral"),
+    ),
+    Workload(
+        "bore-spiral-finish",
+        "mill",
+        "The same bore on the spiral path with a 0.2 mm finishing circle",
+        {"bore": ("Bore", 30), "thread": ("ThreadMilling", 33)},
+        _bored(_thread_milling, "bore", path_strategy="spiral", finish_allowance_mm=0.2),
+    ),
+    Workload(
+        "holes-bore-spiral",
+        "mill",
+        "The holes job with its bores on the spiral path",
+        {"pilot": ("Drilling", 29), "finish-holes": ("Bore", 30)},
+        _bored(_holes, "finish-holes", path_strategy="spiral"),
     ),
     Workload(
         "trochoidal-slot",

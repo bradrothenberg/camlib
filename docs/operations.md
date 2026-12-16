@@ -1518,6 +1518,34 @@ Required: `centers_mm`, `diameter_mm`, `floor_z_mm`, `stepdown_mm`,
 `radial_stepover_mm` steps if the hole is much larger than the tool.
 `entry_feed_mm_min` (150) is the feed of the helical entry.
 
+`path_strategy` (#30) says how the hole is opened.
+- `"rings"` (the default): at each layer a helical turn down at the seed
+  radius, a full circle there, then for each wider ring a straight step out
+  into the wall and a full circle, and links through the centre to the next
+  layer.
+- `"spiral"`: one helix down, a turn a layer. The full circle at the seed
+  radius is cut only at the floor: on every other layer the next turn removes
+  the ramp a turn leaves. Each wider ring is entered on a half circle that
+  arrives tangent to the ring, so the width of cut grows from nothing to the
+  ring's and no move steps straight into the wall, and the tool goes back to
+  the seed radius on a half circle through what the layer has cleared. Every
+  cut is an arc; the rings, their radii and the stock removed are the same.
+- `finish_allowance_mm` (with `"spiral"`) leaves that much on the wall for one
+  finishing circle about the hole's centre, entered and left on tangent half
+  circles. It is cut once, at the floor, when the cutter's cutting length
+  covers the whole depth, and at every layer otherwise. The circle is a
+  single arc, so its roundness is the arc's own accuracy (`tolerance_mm`);
+  the report gives `finish_circles`.
+- Measured on the benchmark's 12 mm bores with a 4 mm end mill, two rings in
+  three layers (`thread-milling`'s bore against `bore-spiral`): feed path 185
+  to 158 mm, cycle 19.564 to 16.780 s, and 18.829 s with a 0.2 mm finishing
+  circle (`bore-spiral-finish`); two such holes (`holes` against
+  `holes-bore-spiral`): 39.176 to 33.608 s. A hole of one ring gains most:
+  an 8 mm hole with a 6 mm end mill in four layers, 75 to 50 mm of feed path.
+  The worst move meets less material: on a 20 mm hole with a 6 mm end mill
+  and a 2 mm stepover, 4.9 mm of width at one stepdown on a straight step
+  against 4.1 mm on the half circle that replaces it.
+
 ## Reaming and boring: `Reaming`
 
 Required: `centers_mm`, `pilot_diameter_mm`, `depth_z_mm`, `clearance_z_mm`.

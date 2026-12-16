@@ -169,6 +169,36 @@ pub struct BoreOperation {
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
+    /// How the hole is opened (#30).
+    #[serde(default, skip_serializing_if = "BorePath::is_rings")]
+    pub path_strategy: BorePath,
+    /// With the spiral path: radial stock the widening leaves for one
+    /// finishing circle, entered and left on tangent arcs. The circle is cut
+    /// once at the floor when the cutting length covers the whole depth,
+    /// else at every layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_allowance_mm: Option<f64>,
+}
+/// How a bore is opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BorePath {
+    /// At each layer: a helical turn down, a full circle, then for each
+    /// wider ring a straight radial step into the wall and a full circle.
+    #[default]
+    Rings,
+    /// One helix down, a turn a layer, with the full circle at the seed
+    /// radius cut only at the floor (the next turn removes the ramp a turn
+    /// leaves). Each wider ring is entered on a half circle that arrives
+    /// tangent to it, in place of the straight step into the wall, and the
+    /// tool goes back to the seed radius on a half circle through what the
+    /// layer has cleared, in place of the links through the centre.
+    Spiral,
+}
+impl BorePath {
+    fn is_rings(&self) -> bool {
+        *self == Self::Rings
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct DrillingReport {
@@ -214,6 +244,13 @@ pub struct BoreReport {
     pub helical_turns: usize,
     pub level_circles: usize,
     pub coverage_policy: &'static str,
+    #[serde(skip_serializing_if = "BorePath::is_rings")]
+    pub path_strategy: BorePath,
+    /// The finishing circles cut, and the stock they take (spiral path).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_allowance_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_circles: Option<usize>,
 }
 // Common immutable input points plus a scalar streaming cursor; no motion history.
 struct Core {
@@ -1160,6 +1197,8 @@ enum BorePhase {
     Helix,
     Circle,
     Widen,
+    /// The spiral path's moves of one layer, after its helical turn.
+    Queued,
     Center,
     Finish,
     /// Feed height -> retract height (clearance after the last hole).
@@ -1179,8 +1218,83 @@ pub struct BorePlan {
     inner: f64,
     outer: f64,
     report: BoreReport,
+    /// Spiral path: the radius the widening reaches (the wall less the
+    /// finish allowance), whether the finishing circle is cut at every
+    /// layer, and the moves of the current layer still to emit.
+    rough: f64,
+    finish_each_layer: bool,
+    queue: std::collections::VecDeque<(Curve, MoveKind, f64)>,
 }
 impl BorePlan {
+    /// The spiral path's moves at depth `z` after the layer's helical turn,
+    /// which ends at the seed radius on the +X side of the hole's centre.
+    /// Every arc starts and ends on that side of the X axis through the
+    /// centre: a full circle about the centre, or a half circle between two
+    /// radii about the point midway between them. A half circle out to a
+    /// ring arrives tangent to the ring's circle, its width of cut growing
+    /// from nothing to the ring's (no straight step into the wall); the half
+    /// circle back to the seed radius leaves the wall's circle tangent. No
+    /// half circle is farther from the centre than its outer end.
+    fn fill_queue(&mut self, c: Point, z: f64, last: bool) {
+        let turn = if self.op.clockwise { -1. } else { 1. };
+        let feed = self.core.feed;
+        let at = |x: f64| [c[0] + x, c[1], z];
+        let circle = |x: f64| Curve::Arc {
+            start: at(x),
+            end: at(x),
+            center: [c[0], c[1], z],
+            plane: Plane::Xy,
+            sweep_rad: turn * TAU,
+        };
+        let half = |from: f64, to: f64| Curve::Arc {
+            start: at(from),
+            end: at(to),
+            center: at((from + to) / 2.),
+            plane: Plane::Xy,
+            sweep_rad: turn * TAU / 2.,
+        };
+        let step = self.report.radial_stepover_mm;
+        let rings = self.report.rings_per_layer;
+        let radius = |k: usize| ((k + 1) as f64 * step).min(self.rough);
+        let mut moves = vec![];
+        if last {
+            // The helix leaves a ramp: the floor is cut flat here only.
+            moves.push(circle(self.inner));
+        }
+        let mut x = self.inner;
+        for k in 1..rings {
+            moves.push(half(x, radius(k)));
+            moves.push(circle(radius(k)));
+            x = radius(k);
+        }
+        if self.op.finish_allowance_mm.is_some() && (last || self.finish_each_layer) {
+            // Out to the wall on a tangent arc, round it once, and off it
+            // on the other half of that arc.
+            moves.push(half(x, self.outer));
+            moves.push(circle(self.outer));
+            moves.push(half(self.outer, x));
+            *self.report.finish_circles.get_or_insert(0) += 1;
+        }
+        if !last && x != self.inner {
+            // Back to the seed radius, where the next helical turn starts.
+            moves.push(half(x, self.inner));
+        }
+        self.queue = moves
+            .into_iter()
+            .map(|m| (m, MoveKind::Cut, feed))
+            .collect();
+    }
+    /// After a spiral layer's last move: the next helical turn, or the way
+    /// out through the centre.
+    fn after_spiral_layer(&mut self) {
+        if self.layer + 1 == self.report.depth_passes {
+            self.phase = BorePhase::Center;
+        } else {
+            self.layer += 1;
+            self.ring = 0;
+            self.phase = BorePhase::Helix;
+        }
+    }
     pub fn prepare(
         mut op: BoreOperation,
         assembly: &ToolAssembly,
@@ -1284,10 +1398,27 @@ impl BorePlan {
                 ),
             ],
         )?;
+        let spiral = op.path_strategy == BorePath::Spiral;
+        if let Some(finish) = op.finish_allowance_mm {
+            if !spiral {
+                return Err(format!(
+                    "bore {}: finish_allowance_mm is cut by the spiral path (path_strategy \"spiral\"): the rings path has no finishing circle",
+                    op.id
+                ));
+            }
+            if !(finish.is_finite() && finish > guard && finish < outer - guard) {
+                return Err(format!(
+                    "bore {}: finish_allowance_mm {finish} must be positive and less than the {outer:.4} mm the cutter's centre moves out from the hole's centre",
+                    op.id
+                ));
+            }
+        }
+        // What the widening reaches: the wall, less the finishing stock.
+        let rough = outer - op.finish_allowance_mm.unwrap_or(0.);
         let core = core!(op, spec, initial, first_id);
         core.validate(assembly, op.diameter_mm / 2., cancel)?;
         let layers = ((spec.max_mm[2] - target) / op.stepdown_mm).ceil() as usize;
-        let rings = (outer / step).ceil() as usize;
+        let rings = (rough / step).ceil() as usize;
         if layers == 0 || rings == 0 {
             return Err("bore needs at least one layer and ring".into());
         }
@@ -1306,8 +1437,16 @@ impl BorePlan {
             completed_holes: 0,
             helical_turns: 0,
             level_circles: 0,
-            coverage_policy: "seed orbit <= cutter radius; overlapping radial bands and full floor circles; no pre-drilled core assumed",
+            coverage_policy: if spiral {
+                "seed orbit <= cutter radius; one helix down, a full circle at the seed radius at the floor; overlapping radial bands, each ring a full circle entered on a tangent half circle; no pre-drilled core assumed"
+            } else {
+                "seed orbit <= cutter radius; overlapping radial bands and full floor circles; no pre-drilled core assumed"
+            },
+            path_strategy: op.path_strategy,
+            finish_allowance_mm: op.finish_allowance_mm,
+            finish_circles: op.finish_allowance_mm.map(|_| 0),
         };
+        let finish_each_layer = spec.max_mm[2] - target > def.cutting_length_mm - guard;
         let heights = crate::heights::Heights::resolve(
             op.clearance_z_mm,
             op.retract_z_mm,
@@ -1323,9 +1462,12 @@ impl BorePlan {
             hole: 0,
             layer: 0,
             ring: 0,
-            inner: outer.min(step),
+            inner: rough.min(step),
             outer,
             report,
+            rough,
+            finish_each_layer,
+            queue: Default::default(),
         })
     }
     pub fn report(&self) -> &BoreReport {
@@ -1434,6 +1576,13 @@ impl BorePlan {
                     self.core.feed,
                     BorePhase::Circle,
                 ),
+                BorePhase::Queued => {
+                    let (curve, kind, feed) = self
+                        .queue
+                        .pop_front()
+                        .ok_or("bore layer has no move left")?;
+                    (curve, kind, feed, BorePhase::Queued)
+                }
                 BorePhase::Center => (
                     self.core.line([c[0], c[1], z]),
                     MoveKind::Link,
@@ -1463,10 +1612,29 @@ impl BorePlan {
                 BorePhase::Done => unreachable!(),
             };
             let phase = self.phase;
+            let full_circle =
+                matches!(curve, Curve::Arc { sweep_rad, .. } if sweep_rad.abs() == TAU);
             let m = self.core.emit(curve, kind, feed, stock)?;
             self.phase = next;
             if phase == BorePhase::Helix {
                 self.report.helical_turns += 1;
+                if self.op.path_strategy == BorePath::Spiral {
+                    let last = self.layer + 1 == self.report.depth_passes;
+                    self.fill_queue(c, z, last);
+                    if self.queue.is_empty() {
+                        self.after_spiral_layer();
+                    } else {
+                        self.phase = BorePhase::Queued;
+                    }
+                }
+            }
+            if phase == BorePhase::Queued {
+                if full_circle {
+                    self.report.level_circles += 1;
+                }
+                if self.queue.is_empty() {
+                    self.after_spiral_layer();
+                }
             }
             if phase == BorePhase::Circle {
                 self.report.level_circles += 1;

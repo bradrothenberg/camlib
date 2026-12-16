@@ -1608,12 +1608,25 @@ class Bore:
     retract_z_mm: float | None = None
     feed_z_mm: float | None = None
 
+    # How the hole is opened (#30). "rings" (the default): at each layer a helical turn, a full circle, then for
+    # each wider ring a straight radial step into the wall and a full circle. "spiral": one continuous helix down
+    # (a full circle at the seed radius only at the floor), each layer widened on tangent semicircles, one
+    # stepover a turn with no straight step into the wall, then one full circle at the wall.
+    path_strategy: str = field(default="rings", kw_only=True)
+    # With "spiral": radial stock the widening leaves for one finishing circle, entered and left on tangent arcs;
+    # cut once at the floor when the cutting length covers the whole depth, else at every layer. None: none.
+    finish_allowance_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         result.update(kind="bore", tool=getattr(self.tool, "id", self.tool))
-        for key in ('retract_z_mm', 'feed_z_mm'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'finish_allowance_mm'):
             if result[key] is None:
                 result.pop(key)
+        if self.path_strategy not in ("rings", "spiral"):
+            raise ValueError(f"Bore path_strategy must be 'rings' or 'spiral', not {self.path_strategy!r}")
+        if result["path_strategy"] == "rings":
+            result.pop("path_strategy")
         return result
 
 

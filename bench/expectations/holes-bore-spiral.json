@@ -1,0 +1,37 @@
+{
+  "name": "holes-bore-spiral",
+  "operations": {
+    "finish-holes": {
+      "air_cut_mm": 20.0,
+      "cut_mm": 315.415,
+      "cycle_seconds_exact_stop": 33.608,
+      "cycle_seconds_tangent": 33.508,
+      "link_mm": 11.99,
+      "moves": 34,
+      "plunges": 2,
+      "rapid_mm": 36.0,
+      "removed_mm3": 1177.845,
+      "retracts": 2
+    },
+    "pilot": {
+      "air_cut_mm": 46.0,
+      "cut_mm": 62.0,
+      "cycle_seconds_exact_stop": 11.779,
+      "cycle_seconds_tangent": 11.765,
+      "link_mm": 14.0,
+      "moves": 20,
+      "plunges": 6,
+      "rapid_mm": 35.62,
+      "removed_mm3": 110.953,
+      "retracts": 6
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 45.387,
+    "cycle_seconds_tangent": 45.274,
+    "material": null,
+    "moves": 54,
+    "post_error": null,
+    "posted_blocks": 85
+  }
+}

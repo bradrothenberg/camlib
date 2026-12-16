@@ -1,0 +1,37 @@
+{
+  "name": "bore-spiral",
+  "operations": {
+    "bore": {
+      "air_cut_mm": 8.0,
+      "cut_mm": 157.708,
+      "cycle_seconds_exact_stop": 16.78,
+      "cycle_seconds_tangent": 16.73,
+      "link_mm": 5.995,
+      "moves": 17,
+      "plunges": 1,
+      "rapid_mm": 15.62,
+      "removed_mm3": 660.839,
+      "retracts": 1
+    },
+    "thread": {
+      "air_cut_mm": 97.017,
+      "cut_mm": 140.344,
+      "cycle_seconds_exact_stop": 28.139,
+      "cycle_seconds_tangent": 28.119,
+      "link_mm": 0.0,
+      "moves": 14,
+      "plunges": 2,
+      "rapid_mm": 0.0,
+      "removed_mm3": 23.052,
+      "retracts": 2
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 44.919,
+    "cycle_seconds_tangent": 44.849,
+    "material": null,
+    "moves": 31,
+    "post_error": null,
+    "posted_blocks": 62
+  }
+}

@@ -1463,3 +1463,80 @@ fn an_r_plane_over_cleared_floors_beside_a_taller_rib_is_drilled_from_it() {
     };
     assert_eq!(first.curve.end()[2], 10. - op.peck_mm.unwrap());
 }
+
+// #30: the spiral bore path. One helical turn a layer, no straight cut (a
+// ring is entered on a half circle), the tool never past the wall, a shorter
+// fed path than the rings, and the same floor in the swept stock. With a
+// finish allowance: one finishing circle a hole at the wall's path radius,
+// every other full circle at least the allowance short of it.
+#[test]
+fn bore_spiral_path_cuts_arcs_only_and_a_shorter_path() {
+    let cancel = AtomicBool::new(false);
+    let f = fixture();
+    let drain = |op: BoreOperation| {
+        let mut plan = bore_plan(op).unwrap();
+        let mut stock = Stock::new(f.stock.height().unwrap().clone()).unwrap();
+        let mut motions = vec![];
+        while let Some(m) = plan.next_motion_with_stock(&stock, &cancel).unwrap() {
+            commit(&mut stock, &m);
+            motions.push(m);
+        }
+        let fed: f64 = motions
+            .iter()
+            .filter(|m| m.kind != MoveKind::Rapid)
+            .map(|m| m.curve.prepare(1e-5).unwrap().length_mm())
+            .sum();
+        let lowest = stock
+            .cells()
+            .iter()
+            .map(|h| h.upper_mm)
+            .fold(f64::INFINITY, f64::min);
+        (motions, fed, lowest, plan)
+    };
+    let (_, rings_fed, rings_lowest, rings_plan) = drain(bore());
+    let mut op = bore();
+    op.path_strategy = BorePath::Spiral;
+    let (motions, fed, lowest, plan) = drain(op.clone());
+    let report = plan.report();
+    assert_eq!(report.helical_turns, rings_plan.report().helical_turns);
+    assert!(fed < rings_fed, "{fed} against {rings_fed}");
+    assert!((lowest - rings_lowest).abs() < 1e-3);
+    let wall = report.nominal_machined_diameter_mm / 2. - f.tools[1].cutter.diameter_mm / 2.;
+    let nearest_hole = |p: [f64; 3]| {
+        op.centers_mm
+            .iter()
+            .map(|c| (p[0] - c[0]).hypot(p[1] - c[1]))
+            .fold(f64::INFINITY, f64::min)
+    };
+    for m in motions.iter().filter(|m| m.kind == MoveKind::Cut) {
+        // Every cut is an arc whose ends are within the wall's circle (each
+        // is a full circle about the hole or a half circle between two
+        // radii on one side of it, never farther out than its outer end).
+        let Curve::Arc { start, end, .. } = m.curve else {
+            panic!("a spiral bore cut that is not an arc: {:?}", m.curve)
+        };
+        assert!(nearest_hole(start) <= wall + 1e-9 && nearest_hole(end) <= wall + 1e-9);
+    }
+    // The finishing circle.
+    op.finish_allowance_mm = Some(0.2);
+    let (motions, _, _, plan) = drain(op.clone());
+    assert_eq!(plan.report().finish_circles, Some(op.centers_mm.len()));
+    let full: Vec<f64> = motions
+        .iter()
+        .filter_map(|m| match m.curve {
+            Curve::Arc {
+                start, end, center, ..
+            } if start == end => Some((start[0] - center[0]).hypot(start[1] - center[1])),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        full.iter().filter(|r| (**r - wall).abs() < 1e-9).count(),
+        op.centers_mm.len()
+    );
+    assert!(full.iter().all(|r| (r - wall).abs() < 1e-9 || *r <= wall - 0.2 + 1e-9));
+    // Refused: a finishing circle on the rings path.
+    let mut bad = bore();
+    bad.finish_allowance_mm = Some(0.2);
+    assert!(bore_plan(bad).err().unwrap().contains("spiral path"));
+}
