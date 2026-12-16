@@ -453,6 +453,17 @@ def _reaming():
     return _options(t.boring_job())
 
 
+def _reaming_with(**reaming):
+    """The reaming job with other Reaming values (#31): explicit moves from the clearance height, with the travel between the holes at it."""
+
+    def build():
+        import test_drill_cycles as t
+
+        return _options(t.boring_job(**reaming))
+
+    return build
+
+
 def _tapping():
     import test_tapping as t
 
@@ -1249,6 +1260,13 @@ WORKLOADS = (
     ),
     Workload(
         "reaming", "mill", "Drill then ream two holes", {"drill": ("Drilling", 29), "bore": ("Reaming", 31)}, _reaming
+    ),
+    Workload(
+        "reaming-clearance-travel",
+        "mill",
+        "The same two holes reamed from the clearance height, travelling between them at it (no R plane)",
+        {"drill": ("Drilling", 29), "bore": ("Reaming", 31)},
+        _reaming_with(canned_cycle=False, retract_z_mm=None),
     ),
     Workload(
         "tapping",
