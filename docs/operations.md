@@ -279,6 +279,10 @@ these tools. Contour supports exterior air entry without tabs.
   job run has: a plan made without stock refuses it. It must be finite, at
   least `feed_mm_min` and at most 1000000 mm/min. The report counts the
   links as `exterior_links` and `cleared_links`, with `cleared_link_mm`.
+  Where it helps: a pocket open through the stock links its passes past the
+  stock's ends, and a rest pocket travels along walls the larger tool
+  cleared. In a closed pocket each link between passes cuts the step to the
+  next pass, so none is proven and those feeds do not change.
 
 Every planned tool-centre path is checked against the original region before
 any motion is emitted: if geometry construction ever went wrong, the operation

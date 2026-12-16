@@ -1248,7 +1248,17 @@ fn pocket_links_proven_clear_take_the_link_feed_and_cut_nothing() {
     // #645: with link_feed_mm_min, a link at depth whose footprint the
     // committed stock proves clear feeds at the link feed; every other move is
     // unchanged. Each fast link's own sweep changes no stock cell.
-    let mut op = operation(region());
+    //
+    // The pocket runs through both ends of the stock, so the links between
+    // its passes lie past the stock's ends, the holder included. (In a closed
+    // pocket each link between passes cuts the step to the next pass, so
+    // there is nothing to prove: python/tests/test_pocket_link_feed.py.)
+    let mut open = region();
+    open.components = vec![Component {
+        outer: rectangle(-12., 4., 32., 12.),
+        holes: vec![],
+    }];
+    let mut op = operation(open);
     op.floor_z_mm = 4.;
     let (old, _, old_report) = stock_run(op.clone());
     op.link_feed_mm_min = Some(3000.);
