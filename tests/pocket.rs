@@ -1298,8 +1298,8 @@ fn pocket_links_proven_clear_take_the_link_feed_and_cut_nothing() {
     assert!(stockless.err().unwrap().contains("proven against committed stock"));
 }
 
-// #25: `rows_by_area` cuts the rows beside an island in one stay-down run on
-// each side. Checked from the motions and the region's own numbers: the same
+// #25: `rows_by_area` cuts the rows beside an island in stay-down runs, not
+// with a lift over the island on every row. Checked from the motions and the region's own numbers: the same
 // row pieces at every depth (as undirected segments), fewer plunges, and every
 // link a stepover link that keeps the cutter off the island.
 #[test]
@@ -1314,7 +1314,9 @@ fn rows_by_area_cuts_each_side_of_an_island_in_one_run() {
     let (plain, plain_runs) = run(false);
     let (ordered, runs) = run(true);
     assert_eq!(plain_runs, None);
-    assert_eq!(runs, Some(2));
+    // One run: with this small island the stepover links (their legs round
+    // its corners) carry the tool from one side to the other at depth.
+    assert_eq!(runs, Some(1));
     let cuts = |motions: &[Motion]| {
         let mut found: Vec<[i64; 5]> = motions
             .iter()
