@@ -96,6 +96,15 @@ pub struct TraceOperation {
     /// Cutter beside the paths instead of centred on them. Default: centred.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_offset: Option<TraceSideOffset>,
+    /// `RampEntry` (#36): each path, which must be closed, is cut in one
+    /// continuous descent around itself from `top_z_mm` to `depth_z_mm`, at
+    /// no more than the ramp angle and no more than `stepdown_mm` a lap,
+    /// then once more flat at the depth, as `Contour` does it (FreeCAD CAM's
+    /// helix ramp on a closed path). None: a pass per level, each a straight
+    /// plunge at the path's start (the default). Only a ramp is accepted: a
+    /// path has no pocket to fit a helix in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<crate::entry::PocketEntry>,
 }
 
 #[derive(Debug, Serialize)]
@@ -339,6 +348,17 @@ impl TracePlan {
                 assembly.cutter.diameter_mm / 2. + s.radial_allowance_mm,
             )
         });
+        let ramp = match &op.entry {
+            None => None,
+            Some(crate::entry::PocketEntry::Ramp(ramp)) => {
+                ramp.validate(op.tolerance_mm, op.plunge_mm_min)
+                    .map_err(|e| format!("invalid trace parameters: {e}"))?;
+                Some(ramp.clone())
+            }
+            Some(_) => {
+                return Err("invalid trace parameters: the entry must be a RampEntry (or None for a plunge): a path has no pocket to fit a helical or stock-edge entry in".into());
+            }
+        };
         let mut loops = Vec::with_capacity(op.paths.len());
         let (mut segments, mut closed_paths) = (0, 0);
         for (i, path) in op.paths.iter().enumerate() {
@@ -347,6 +367,11 @@ impl TracePlan {
             }
             let (mut path_strokes, closed) = strokes(path, guard)
                 .map_err(|e| format!("invalid trace parameters: path {i}, {e}"))?;
+            if ramp.is_some() && !closed {
+                return Err(format!(
+                    "invalid trace parameters: path {i} is open; a ramp entry descends around a closed path: trace open paths in their own Trace operation without the entry"
+                ));
+            }
             if let Some((side, distance)) = side_offset {
                 if closed {
                     return Err(format!(
@@ -376,6 +401,12 @@ impl TracePlan {
             loops.push(path_strokes);
         }
         let passes = ((op.top_z_mm - op.depth_z_mm) / op.stepdown_mm).ceil() as usize;
+        // A ramp entry is one descent from the top to the depth.
+        let passes = if ramp.is_some() {
+            passes.min(1)
+        } else {
+            passes
+        };
         let report = TraceReport {
             strategy: "trace",
             geometric_residual_status: ResidualStatus::Pending,
@@ -415,6 +446,10 @@ impl TracePlan {
         };
         let mut motion =
             ProfileMotion::new(settings, spec, initial, loops, depths, passes, first_id);
+        if let Some(ramp) = ramp {
+            motion.ramp_feed = ramp.feed_mm_min.unwrap_or(op.plunge_mm_min);
+            motion.entry_ramp = Some(ramp);
+        }
         if let Some(limits) = trace_limits {
             motion.limits = Some(crate::limits::PreparedLimits::new(
                 &limits,

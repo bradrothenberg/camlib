@@ -1716,6 +1716,24 @@ where the controller and precision allow. Nothing protects the part except the
 configured checks, since the path is the programmer's. Supports
 `retract_z_mm`/`feed_z_mm`.
 
+### Ramp down around closed paths: `entry=RampEntry(angle_deg)`
+
+By default every depth pass plunges straight down at the path's start, which
+leaves a mark there at each level and takes a retract and a rapid between
+passes. With `entry=RampEntry(angle_deg)` each closed path is cut in one
+continuous descent around itself instead, from `top_z_mm` to `depth_z_mm`: no
+lap steeper than the angle and none deeper than `stepdown_mm`, at the entry's
+feed (default `plunge_mm_min`), then one flat lap at the depth that cuts the
+sloped floor away. This is the ramp `Contour` uses on its loops (FreeCAD
+CAM's helix ramp on a closed path: whole laps, bound by the angle and by a
+pitch per turn). The angle has no default: declare what the tool and material
+take.
+
+Every path must be closed. An open path is refused by name (it has no lap to
+descend around): trace open paths in their own `Trace` without the entry. A
+helical or stock-edge entry is refused, as is a ramp together with limits that
+block part of a path.
+
 ### Cutter on one side of an open path: `side_offset`
 
 `side_offset=TraceSideOffset(side, radial_allowance_mm=0)` keeps a flat end

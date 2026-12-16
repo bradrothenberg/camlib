@@ -461,6 +461,21 @@ def _trace():
     )
 
 
+def _trace_ramp():
+    """The trace workload with its closed rectangle entered down a ramp around it (#36); the open hook,
+    which has no lap to descend around, is traced as before in its own operation."""
+    import camlib
+
+    config = _trace()
+    (operation,) = config["operations"]
+    rectangle, hook = operation.paths
+    config["operations"] = (
+        replace(operation, paths=(rectangle,), entry=camlib.RampEntry(angle_deg=3, feed_mm_min=600)),
+        replace(operation, id="engrave-open", paths=(hook,)),
+    )
+    return config
+
+
 def _vcarve():
     import camlib
     import test_vcarve as t
@@ -1214,6 +1229,13 @@ WORKLOADS = (
         _solid("chamfer"),
     ),
     Workload("trace", "mill", "Engrave a rectangle and a hook", {"engrave": ("Trace", 36)}, _trace),
+    Workload(
+        "trace-ramp",
+        "mill",
+        "The same engraving, the rectangle entered down a 3 degree ramp around it",
+        {"engrave": ("Trace", 36), "engrave-open": ("Trace", 36)},
+        _trace_ramp,
+    ),
     Workload("vcarve", "mill", "V-carve an L-shaped letter", {"carve": ("VCarve", 37)}, _vcarve),
     Workload("flat", "mill", "Flat areas of a stepped part", {"flats": ("Flat", 38)}, _flat, _stepped_target),
     Workload(

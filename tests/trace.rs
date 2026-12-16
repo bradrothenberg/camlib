@@ -15,6 +15,7 @@ fn operation(paths: Vec<TracePath>) -> TraceOperation {
     TraceOperation {
         limits: None,
         side_offset: None,
+        entry: None,
         id: "engrave".into(),
         tool: m.tools[0].id.clone(),
         paths,
@@ -415,11 +416,115 @@ fn side_offset_keeps_the_cutter_beside_an_open_chain_and_cuts_to_it() {
     }
 }
 
+fn ramp(angle_deg: f64) -> Option<camlib::pocket::PocketEntry> {
+    Some(camlib::pocket::PocketEntry::Ramp(
+        camlib::pocket::RampEntry {
+            angle_rad: angle_deg.to_radians(),
+            min_length_mm: None,
+            feed_mm_min: None,
+        },
+    ))
+}
+
+#[test]
+fn ramp_entry_descends_around_a_closed_path_and_cuts_it_flat() {
+    // #36: the closed square (40 mm around), 1.5 mm deep in 0.6 mm steps.
+    // At 3 degrees a lap may drop 40 * tan(3) = 2.1 mm, so the stepdown
+    // binds: three laps of 0.5 mm, then one flat lap at the depth.
+    let mut op = operation(paths()[..1].to_vec());
+    op.entry = ramp(3.);
+    let value = serde_json::to_value(&op).unwrap();
+    assert_eq!(value["entry"]["kind"], "ramp");
+    let (top, depth, plunge, feed) = (op.top_z_mm, op.depth_z_mm, op.plunge_mm_min, op.feed_mm_min);
+    let (motions, stock, plan) = run(op.clone());
+    assert_eq!(plan.report().depth_passes, 1);
+    let limit = 3f64.to_radians().tan();
+    let (mut descent, mut flat, mut z) = (0., 0., top);
+    let mut entered = false;
+    for m in &motions {
+        let (a, b) = (m.curve.start(), m.curve.end());
+        let travel = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if m.kind == MoveKind::Rapid || b[2] > a[2] {
+            continue;
+        }
+        if b[2] < a[2] && travel == 0. {
+            // Straight down only as far as the top of the material.
+            assert!(b[2] >= top, "a straight plunge into material: {m:?}");
+            continue;
+        }
+        if b[2] < a[2] {
+            entered = true;
+            assert!((a[2] - b[2]) / travel <= limit * (1. + 1e-9), "{m:?}");
+            assert_eq!(m.feed_mm_min, Some(plunge));
+            // One continuous descent: each move starts where the last ended.
+            assert!((a[2] - z).abs() < 1e-9, "{m:?}");
+            z = b[2];
+            descent += travel;
+        } else if entered && a[2] == depth {
+            assert_eq!(m.kind, MoveKind::Cut);
+            assert_eq!(m.feed_mm_min, Some(feed));
+            flat += travel;
+        }
+    }
+    assert!((z - depth).abs() < 1e-9);
+    // Three laps down (no lap deeper than the 0.6 mm stepdown), one flat.
+    assert!((descent - 120.).abs() < 1e-6, "{descent}");
+    assert!((flat - 40.).abs() < 1e-6, "{flat}");
+    // The same groove as the plunged passes leave.
+    let mut plain = op.clone();
+    plain.entry = None;
+    let (plain_motions, plain_stock, _) = run(plain);
+    for xy in [[15., 10.], [20., 15.], [15., 20.], [10., 15.], [10., 10.]] {
+        assert!((stock.top_under_disk(xy, 0.5) - depth).abs() < 1e-3, "{xy:?}");
+        assert!((plain_stock.top_under_disk(xy, 0.5) - depth).abs() < 1e-3);
+    }
+    let (ramped, plunged) = (stock.volume(), plain_stock.volume());
+    assert!(ramped.removed_lower_mm3 <= plunged.removed_upper_mm3);
+    assert!(ramped.removed_upper_mm3 >= plunged.removed_lower_mm3);
+    let plunges = |all: &[camlib::motion::Motion]| {
+        all.iter()
+            .filter(|m| {
+                let (a, b) = (m.curve.start(), m.curve.end());
+                m.kind != MoveKind::Rapid && b[2] < a[2] && a[0] == b[0] && a[1] == b[1] && b[2] < top
+            })
+            .count()
+    };
+    assert_eq!((plunges(&plain_motions), plunges(&motions)), (3, 0));
+}
+
+#[test]
+fn ramp_entry_refuses_open_paths_and_other_entries() {
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let prepare = |op: TraceOperation| {
+        TracePlan::prepare(
+            op,
+            &m.tools[0],
+            m.stock.height().unwrap(),
+            m.initial_position_mm,
+            1,
+            &cancel,
+        )
+        .err()
+        .unwrap()
+    };
+    let mut op = operation(paths());
+    op.entry = ramp(3.);
+    let e = prepare(op.clone());
+    assert!(e.contains("path 1 is open") && e.contains("closed path"), "{e}");
+    op.entry = ramp(0.);
+    assert!(prepare(op.clone()).contains("invalid ramp entry"));
+    let mut helix = operation(paths()[..1].to_vec());
+    helix.entry = serde_json::from_value(serde_json::json!({"kind": "helix", "angle_rad": 0.05})).unwrap();
+    assert!(prepare(helix).contains("must be a RampEntry"));
+}
+
 #[test]
 fn trace_without_a_side_offset_is_unchanged() {
     let op = operation(paths());
     let value = serde_json::to_value(&op).unwrap();
     assert!(value.get("side_offset").is_none(), "{value}");
+    assert!(value.get("entry").is_none(), "{value}");
     let (_, _, plan) = run(op);
     let report = serde_json::to_value(plan.report()).unwrap();
     assert!(report.get("side").is_none() && report.get("side_offset_mm").is_none());

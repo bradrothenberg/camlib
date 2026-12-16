@@ -2987,6 +2987,12 @@ class Trace:
     With ``side_offset`` (a ``TraceSideOffset``) a flat end mill runs beside
     each open path instead, on the given side of the direction of travel:
     a contour along an open chain of edges (an open edge, a step).
+
+    With ``entry=RampEntry(angle_deg)`` every path must be closed, and each is
+    cut in one continuous descent around itself from ``top_z_mm`` to
+    ``depth_z_mm``: no lap steeper than the angle or deeper than
+    ``stepdown_mm``, then one flat lap at the depth (#36). An open path is
+    refused by name: trace it in its own ``Trace`` without the entry.
     """
 
     id: str
@@ -3007,6 +3013,7 @@ class Trace:
     retract_z_mm: float | None = None
     feed_z_mm: float | None = None
     side_offset: object | None = None
+    entry: object | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "paths", tuple(self.paths))
@@ -3018,11 +3025,13 @@ class Trace:
             tool=getattr(self.tool, "id", self.tool),
             paths=[path.to_dict() if hasattr(path, "to_dict") else path for path in self.paths],
         )
-        for key in ('retract_z_mm', 'feed_z_mm', 'side_offset'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'side_offset', 'entry'):
             if result[key] is None:
                 result.pop(key)
         if hasattr(self.side_offset, "to_dict"):
             result["side_offset"] = self.side_offset.to_dict()
+        if hasattr(self.entry, "to_dict"):
+            result["entry"] = self.entry.to_dict()
         return result
 
 
