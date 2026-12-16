@@ -95,6 +95,7 @@ fn pocket(region: PlanarRegion, clearance: f64) -> Operation {
     Operation::Pocket(PocketOperation {
         wall_passes: None,
         max_stay_down_mm: None,
+        link_feed_mm_min: None,
         limits: None,
         id: "low-pocket".into(),
         tool: "em6".into(),

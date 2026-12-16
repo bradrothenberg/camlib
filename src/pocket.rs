@@ -270,6 +270,13 @@ pub struct PocketOperation {
     /// plunging again; 0: always retract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_stay_down_mm: Option<f64>,
+    /// Feed for links at depth proven clear of stock (#645): a link wholly
+    /// outside the stock box (#347), or a horizontal line or XY arc whose
+    /// cutter footprint the committed stock proves clear
+    /// (`Stock::may_remove_material`, #644). Every other link keeps
+    /// `feed_mm_min`. Needs committed stock. None: every link at the feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_feed_mm_min: Option<f64>,
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
@@ -1610,7 +1617,28 @@ impl PocketPlan {
         if let Some(b) = &bound {
             op.top_z_mm = b.planned_top();
         }
+        // The link feed is proven against this stock (#645), so the stockless
+        // `prepare` below must not see it: it refuses one.
+        let link_feed = op.link_feed_mm_min.take();
         let mut plan = Self::prepare(op, assembly, &envelope, initial, first_motion_id, cancel)?;
+        if let Some(feed) = link_feed {
+            if !feed.is_finite() || !(plan.operation.feed_mm_min..=1e6).contains(&feed) {
+                return Err(format!(
+                    "pocket {}: link_feed_mm_min must be finite and at least feed_mm_min, up to 1000000 mm/min",
+                    plan.operation.id
+                ));
+            }
+            // Exterior links clear the stock box with the whole assembly, as
+            // raster roughing's (#347); interior ones are proven per link.
+            let prepared = assembly.prepare()?;
+            let radius = crate::verification::parts(&prepared)?
+                .iter()
+                .map(|p| p.radius.max_over(p.min, p.max))
+                .fold(plan.radius, f64::max);
+            plan.operation.link_feed_mm_min = Some(feed);
+            plan.enable_exterior_links(feed, radius);
+            plan.enable_cleared_links(feed);
+        }
         if let Some(bound) = bound {
             plan.activate_layer(initial, first_motion_id, stock.spec())?;
             plan.report.stock_top = Some(bound.report.clone());
@@ -1740,6 +1768,12 @@ impl PocketPlan {
     ) -> Result<Self, String> {
         if cancel.is_cancelled() {
             return Err("pocket planning cancelled".into());
+        }
+        if op.link_feed_mm_min.is_some() {
+            return Err(format!(
+                "pocket {}: link_feed_mm_min is proven against committed stock; plan it with the stock (OperationPlan::prepare_with_stock, as a job run does)",
+                op.id
+            ));
         }
         // Limits restrict the region itself: the planner then routes around
         // avoid areas and stays inside the containment.

@@ -2169,6 +2169,12 @@ class Pocket:
     # cleared stock only). None: link at depth when that is faster than
     # retracting to feed_z_mm and plunging again; 0: always retract.
     max_stay_down_mm: float | None = None
+    # Feed for links at depth proven clear of stock (#645): a link wholly
+    # outside the stock box, or a horizontal line or arc whose cutter
+    # footprint the committed stock proves clear. Every other link keeps
+    # feed_mm_min. At least feed_mm_min, up to 1000000. None: every link at
+    # feed_mm_min.
+    link_feed_mm_min: float | None = field(default=None, kw_only=True)
     # 'climb' (the default) or 'conventional' milling with a clockwise
     # spindle, along the walls. It sets boundary_clockwise (True is
     # conventional); state one of them.
@@ -2194,7 +2200,7 @@ class Pocket:
             result.pop('entry')
         else:
             result['entry'] = self.entry.to_dict() if hasattr(self.entry, 'to_dict') else self.entry
-        for key in ('retract_z_mm', 'feed_z_mm', 'max_stay_down_mm'):
+        for key in ('retract_z_mm', 'feed_z_mm', 'max_stay_down_mm', 'link_feed_mm_min'):
             if result[key] is None:
                 result.pop(key)
         _wall_passes(result)
@@ -2269,12 +2275,17 @@ class AdaptivePocket(Pocket):
     # See the class docstring; as on Roughing.
     rapid_descent_clearance_mm: float | None = None
     ramp_clearance_mm: float | None = None
-    link_feed_mm_min: float | None = None
+    # link_feed_mm_min is Pocket's (keyword-only); here it also feeds the
+    # links link_chip_thinning thins.
     link_chip_thinning: bool = False
     max_corner_engagement_deg: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
-        pocket = {field: getattr(self, field) for field in Pocket.__dataclass_fields__ if field != "cutting_sense"}
+        pocket = {
+            field: getattr(self, field)
+            for field in Pocket.__dataclass_fields__
+            if field not in ("cutting_sense", "link_feed_mm_min")
+        }
         # The passes take cutting_sense; the walls' direction and the helix entries follow it (#618).
         pocket["boundary_clockwise"] = _pocket_clockwise(self.boundary_clockwise, self.cutting_sense)
         pocket.update(

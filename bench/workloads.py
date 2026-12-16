@@ -258,6 +258,23 @@ def _rest_pocket():
     return _options(module.build_rest_job())
 
 
+def _link_feed(config, feed=2000.0):
+    """The job with link_feed_mm_min on its Pocket and RestPocket operations (#645)."""
+    from camlib.operations import AdaptivePocket, Pocket
+
+    def with_feed(op):
+        # A compiled job's operations are dicts (RestPocket is kind "pocket" with a rest tolerance).
+        if isinstance(op, dict):
+            return dict(op, link_feed_mm_min=feed) if op.get("kind") == "pocket" else op
+        if isinstance(op, Pocket) and not isinstance(op, AdaptivePocket):
+            return replace(op, link_feed_mm_min=feed)
+        return op
+
+    operations = tuple(with_feed(op) for op in config["operations"])
+    assert operations != tuple(config["operations"]), "no pocket to give a link feed"
+    return dict(config, operations=operations)
+
+
 def _rest_target():
     """The faced block (top at Z 5) with the 10 x 8 pocket down to Z 3."""
     import cadquery as cq
@@ -1043,6 +1060,22 @@ WORKLOADS = (
         "Face, 4 mm pocket, 2 mm rest pocket",
         {"face": ("Facing", 24), "pocket": ("Pocket", 25), "rest": ("RestPocket", 25)},
         _rest_pocket,
+        _rest_target,
+    ),
+    Workload(
+        "pocket-link-feed",
+        "mill",
+        "The same pocket with links proven clear of stock at a declared link feed",
+        {"clear-pocket": ("Pocket", 25)},
+        lambda: _link_feed(_pocket()),
+        _pocket_target,
+    ),
+    Workload(
+        "rest-pocket-link-feed",
+        "mill",
+        "The same rest pocket job with links proven clear of stock at a declared link feed",
+        {"face": ("Facing", 24), "pocket": ("Pocket", 25), "rest": ("RestPocket", 25)},
+        lambda: _link_feed(_rest_pocket()),
         _rest_target,
     ),
     Workload(

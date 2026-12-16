@@ -272,6 +272,7 @@ fn zero_motion_operations_have_complete_reusable_entries() {
     m.operations.push(Operation::Pocket(PocketOperation {
         wall_passes: None,
         max_stay_down_mm: None,
+        link_feed_mm_min: None,
         limits: None,
         id: "empty".into(),
         tool,

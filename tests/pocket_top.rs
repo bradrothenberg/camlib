@@ -16,6 +16,7 @@ fn operation(top: f64, adaptive: bool) -> Operation {
     let pocket = PocketOperation {
         wall_passes: None,
         max_stay_down_mm: None,
+        link_feed_mm_min: None,
         limits: None,
         id: "pocket-after-facing".into(),
         tool: "face8".into(),

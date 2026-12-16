@@ -1512,6 +1512,7 @@ impl RoughingPlan {
         let template = PocketOperation {
             wall_passes: None,
             max_stay_down_mm: None,
+            link_feed_mm_min: None,
             limits: op.limits.clone(),
             id: op.id.clone(),
             tool: op.tool.clone(),
@@ -1787,6 +1788,7 @@ impl RoughingPlan {
                             let pocket = PocketOperation {
                                 wall_passes: None,
                                 max_stay_down_mm: None,
+                                link_feed_mm_min: None,
                                 limits: op.limits.clone(),
                                 id: op.id.clone(),
                                 tool: op.tool.clone(),

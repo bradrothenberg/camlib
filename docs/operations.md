@@ -268,6 +268,17 @@ these tools. Contour supports exterior air entry without tabs.
   to `max_stay_down_mm` (0: always leave). A `feed_z_mm` just above the stock
   makes leaving cheap: in a corner rest pass after a 6 mm pocket it cut
   feed-rate links from 2178 mm to 58 mm.
+- `link_feed_mm_min` (`Pocket` and `RestPocket`, unset by default; #645):
+  a horizontal link at depth feeds at this rate where it is proven clear of
+  stock. That is either wholly outside the stock's box with the whole tool
+  assembly (as raster roughing's exterior links), or a line or XY arc whose
+  cutter footprint the committed stock's whole-cell bounds prove clear
+  (`Stock::may_remove_material`, with material no thicker than 16 tolerances,
+  at most 0.1 mm, counted as none). Every other link keeps its feed, and a
+  proof that runs out of work keeps it too. It needs committed stock, as a
+  job run has: a plan made without stock refuses it. It must be finite, at
+  least `feed_mm_min` and at most 1000000 mm/min. The report counts the
+  links as `exterior_links` and `cleared_links`, with `cleared_link_mm`.
 
 Every planned tool-centre path is checked against the original region before
 any motion is emitted: if geometry construction ever went wrong, the operation

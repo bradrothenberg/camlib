@@ -59,6 +59,7 @@ fn operation(r: PlanarRegion) -> PocketOperation {
     PocketOperation {
         wall_passes: None,
         max_stay_down_mm: None,
+        link_feed_mm_min: None,
         limits: None,
         id: "pocket-1".into(),
         tool: "t1".into(),
@@ -1220,4 +1221,68 @@ fn wall_passes_reach_the_walls_at_each_offset_and_leave_the_allowance() {
         error.contains("wall_passes leave no room to clear"),
         "{error}"
     );
+}
+
+/// Drains a stock-aware pocket, committing each motion's sweep: the motions and
+/// the stock cells each one changed (checked independently of the planner).
+fn stock_run(op: PocketOperation) -> (Vec<Motion>, Vec<usize>, serde_json::Value) {
+    let cancel = AtomicBool::new(false);
+    let mut material = Stock::new(stock()).unwrap();
+    let mut p =
+        PocketPlan::prepare_with_stock(op, &tool(), &material, [0., 0., 12.], 1, &cancel).unwrap();
+    let prepared = tool().prepare().unwrap();
+    let (mut motions, mut changed) = (vec![], vec![]);
+    while let Some(m) = p.next_motion_with_stock(&material, &cancel).unwrap() {
+        let delta = material
+            .preview_sweep(&prepared, &m, 1., SweepOptions::default(), &cancel)
+            .unwrap();
+        changed.push(delta.changes().len());
+        material.apply_delta(&delta).unwrap();
+        motions.push(m);
+    }
+    (motions, changed, serde_json::to_value(p.report()).unwrap())
+}
+
+#[test]
+fn pocket_links_proven_clear_take_the_link_feed_and_cut_nothing() {
+    // #645: with link_feed_mm_min, a link at depth whose footprint the
+    // committed stock proves clear feeds at the link feed; every other move is
+    // unchanged. Each fast link's own sweep changes no stock cell.
+    let mut op = operation(region());
+    op.floor_z_mm = 4.;
+    let (old, _, old_report) = stock_run(op.clone());
+    op.link_feed_mm_min = Some(3000.);
+    let (new, changed, report) = stock_run(op.clone());
+    assert_eq!(new.len(), old.len());
+    let mut fast = 0;
+    for ((a, b), cells) in old.iter().zip(&new).zip(&changed) {
+        let mut restored = b.clone();
+        restored.feed_mm_min = a.feed_mm_min;
+        assert_eq!(
+            serde_json::to_value(a).unwrap(),
+            serde_json::to_value(restored).unwrap()
+        );
+        if a.feed_mm_min == b.feed_mm_min {
+            continue;
+        }
+        assert_eq!(b.kind, MoveKind::Link);
+        assert_eq!(b.feed_mm_min, Some(3000.));
+        assert_eq!(b.curve.start()[2], b.curve.end()[2]);
+        assert_eq!(*cells, 0, "a link fed at the link feed cut stock");
+        fast += 1;
+    }
+    assert!(fast > 0, "no link was proven clear");
+    let counted = report["cleared_links"].as_u64().unwrap() + report["exterior_links"].as_u64().unwrap();
+    assert_eq!(counted, fast);
+    assert!(old_report.get("cleared_links").is_none());
+
+    // Refused, never ignored: below the feed, and without committed stock.
+    let cancel = AtomicBool::new(false);
+    let material = Stock::new(stock()).unwrap();
+    op.link_feed_mm_min = Some(300.);
+    let slow = PocketPlan::prepare_with_stock(op.clone(), &tool(), &material, [0., 0., 12.], 1, &cancel);
+    assert!(slow.err().unwrap().contains("at least feed_mm_min"));
+    op.link_feed_mm_min = Some(3000.);
+    let stockless = PocketPlan::prepare(op, &tool(), &stock(), [0., 0., 12.], 1, &cancel);
+    assert!(stockless.err().unwrap().contains("proven against committed stock"));
 }
