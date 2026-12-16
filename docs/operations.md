@@ -1558,6 +1558,26 @@ diameter=, tooth_height=, neck_diameter=, neck_length=, overall_length=)`):
   boss.
 - `radial_passes` splits the thread depth into equal steps; `spring_passes`
   repeat the final pass.
+- `radial_schedule="constant_area"` (#33; `"equal"` is the default) takes
+  pass k of n to the depth times the square root of k / n instead. A V
+  thread's section grows with the square of its depth, so n equal steps
+  remove 1, 3, 5, ... parts of it and the last pass is the heaviest;
+  constant-area passes each remove the same section, as single-point
+  threading's passes do (`TurnThread`). The report's `pass_area_spread` is
+  the largest pass's section over the smallest's: 2n - 1 for equal steps, 1
+  for constant area. The turns and heights are the same; only the radii of
+  the passes before the last change.
+- `full_profile=True` (#33) is for a full-profile (multi-tooth) thread mill,
+  a `ThreadMill` whose `tooth_height` is the length its teeth cover. Its
+  teeth, one pitch apart, cut the whole thread in one helical turn that
+  climbs one pitch from `bottom_z_mm`, instead of one turn for every pitch
+  of the length. The cutting length must reach from `bottom_z_mm` to
+  `top_z_mm`, and the thread must be at least one pitch long; otherwise the
+  operation is refused with those numbers. The stock shows the teeth's
+  envelope (one cylinder over the cutting length), as it shows a single
+  tooth's. On the benchmark's M14 x 1.5 thread, 4.5 mm long in two passes
+  (`thread-milling` against `thread-milling-full-profile`): helical turns 6
+  to 2, cycle 28.139 to 15.443 s.
 
 Before the tool goes down, the current stock must show the descent column
 open down to the start depth (the hole drilled, or the space beside the

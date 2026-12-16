@@ -417,7 +417,7 @@ def _holes():
     return _options(_support("holes").hole_job())
 
 
-def _thread_milling():
+def _thread_milling(full_profile=False):
     import camlib
     import test_thread_milling as t
 
@@ -438,10 +438,16 @@ def _thread_milling():
         length_register=1,
         coolant="flood",
     )
+    if full_profile:
+        # The same thread with a full-profile mill: teeth over 5 mm, one turn of one pitch a pass (#33).
+        from camlib.tools import HolderSection, ThreadMill, ToolAssembly
+
+        cutter = ThreadMill("tm8f", diameter=8, tooth_height=5, neck_diameter=5, neck_length=10, overall_length=50)
+        tool = ToolAssembly("thread8f", cutter, 35, 60, (HolderSection(35, 60, 4, 4),))
     return dict(
         stock=camlib.StockSpec((0, 0, 0), (40, 24, 10), 0.1),
         tools=(mill, tool),
-        operations=(bore, t.thread(tool)),
+        operations=(bore, t.thread(tool, full_profile=full_profile)),
         revision="bench",
         initial_position_mm=(0, 0, 12),
     )
@@ -1263,6 +1269,13 @@ WORKLOADS = (
         "Bore then thread-mill M14 x 1.5",
         {"bore": ("Bore", 30), "thread": ("ThreadMilling", 33)},
         _thread_milling,
+    ),
+    Workload(
+        "thread-milling-full-profile",
+        "mill",
+        "The same thread with a full-profile thread mill: one turn of one pitch a pass",
+        {"bore": ("Bore", 30), "thread": ("ThreadMilling", 33)},
+        lambda: _thread_milling(True),
     ),
     Workload(
         "trochoidal-slot",

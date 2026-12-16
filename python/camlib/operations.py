@@ -976,9 +976,23 @@ class ThreadMilling:
     coolant: str = field(kw_only=True)
     retract_z_mm: float | None = None
     feed_z_mm: float | None = None
+    # How radial_passes divide the thread's depth (#33): "equal" steps, or "constant_area": pass k of n to
+    # depth x sqrt(k / n), so every pass removes the same section of the thread (the report's pass_area_spread is
+    # then 1, against 2n - 1 for n equal steps).
+    radial_schedule: str = field(default="equal", kw_only=True)
+    # A full-profile (multi-tooth) thread mill (#33): one helical turn of one pitch cuts the whole thread, its
+    # teeth covering the length. The tool's tooth_height (its cutting length) must reach from bottom_z_mm to
+    # top_z_mm. False: a single-profile tool, one turn for every pitch.
+    full_profile: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "centers_mm", _freeze_hole_centers(self.centers_mm))
+        if self.radial_schedule not in ("equal", "constant_area"):
+            raise ValueError(
+                f"ThreadMilling radial_schedule must be 'equal' or 'constant_area', not {self.radial_schedule!r}"
+            )
+        if type(self.full_profile) is not bool:
+            raise ValueError("ThreadMilling full_profile must be a boolean")
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
@@ -986,6 +1000,10 @@ class ThreadMilling:
         for key in ("retract_z_mm", "feed_z_mm"):
             if result[key] is None:
                 result.pop(key)
+        if result["radial_schedule"] == "equal":
+            result.pop("radial_schedule")
+        if not result["full_profile"]:
+            result.pop("full_profile")
         return result
 
 

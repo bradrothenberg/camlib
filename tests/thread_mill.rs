@@ -28,6 +28,8 @@ fn thread_tool() -> ToolAssembly {
 }
 fn operation(internal: bool, center: [f64; 2]) -> ThreadMillOperation {
     ThreadMillOperation {
+        radial_schedule: Default::default(),
+        full_profile: false,
         limits: None,
         id: "thread".into(),
         tool: "thread8".into(),
@@ -317,4 +319,41 @@ fn thread_parameters_fail_precisely() {
         neck.contains("the neck diameter 6.5 must clear the thread crests: at most 6"),
         "{neck}"
     );
+}
+
+// #33: radial passes of constant chip area, and a full-profile thread mill
+// that cuts the thread in one turn of one pitch.
+#[test]
+fn constant_area_passes_and_full_profile_tools() {
+    use camlib::holes::RadialSchedule;
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let prepare = |op: ThreadMillOperation, tool: &ToolAssembly| {
+        ThreadMillPlan::prepare(op, tool, m.stock.height().unwrap(), m.initial_position_mm, 1, &cancel)
+    };
+    // M14 x 1.5 in a 12 mm hole with an 8 mm tool: path radii 2 to 3.
+    let mut op = operation(true, [10., 12.]);
+    op.radial_passes = 3;
+    op.spring_passes = 0;
+    let equal = prepare(op.clone(), &thread_tool()).unwrap();
+    assert!((equal.report().pass_area_spread - 5.).abs() < 1e-9);
+    op.radial_schedule = RadialSchedule::ConstantArea;
+    let even = prepare(op.clone(), &thread_tool()).unwrap();
+    let report = even.report();
+    assert!((report.pass_area_spread - 1.).abs() < 1e-9);
+    for (k, r) in report.path_radii_mm.iter().enumerate() {
+        assert!((r - (2. + ((k + 1) as f64 / 3.).sqrt())).abs() < 1e-12, "{r}");
+    }
+    assert_eq!(report.turns_per_pass, equal.report().turns_per_pass);
+
+    // A single tooth does not cover the 4.5 mm thread.
+    op.full_profile = true;
+    let refused = prepare(op.clone(), &thread_tool()).err().unwrap();
+    assert!(refused.contains("full_profile needs the cutter"), "{refused}");
+    // Teeth over 5 mm do: one turn of one pitch a pass.
+    let mut full = thread_tool();
+    full.cutter.cutting_length_mm = 5.;
+    let plan = prepare(op, &full).unwrap();
+    assert_eq!(plan.report().turns_per_pass, 1.);
+    assert!(plan.report().full_profile);
 }

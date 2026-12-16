@@ -70,9 +70,38 @@ pub struct ThreadMillOperation {
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
+    /// How the radial passes divide the thread's depth (#33).
+    #[serde(default, skip_serializing_if = "RadialSchedule::is_equal")]
+    pub radial_schedule: RadialSchedule,
+    /// A full-profile (multi-tooth) thread mill (#33): its teeth, one pitch
+    /// apart over the cutter's whole cutting length, cut the whole thread in
+    /// one helical turn that advances one pitch, instead of one turn for
+    /// every pitch of the length. The cutting length must cover the thread
+    /// from `bottom_z_mm` to `top_z_mm`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_profile: bool,
 }
 fn one() -> u32 {
     1
+}
+
+/// How `radial_passes` divide the radial depth of the thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RadialSchedule {
+    /// Equal steps: the last pass removes the most (a V thread's section
+    /// grows with the square of its depth).
+    #[default]
+    Equal,
+    /// Pass k of n to depth x sqrt(k / n): every pass removes the same
+    /// section of the thread, as single-point threading's passes do
+    /// (`turning`, constant chip area).
+    ConstantArea,
+}
+impl RadialSchedule {
+    fn is_equal(&self) -> bool {
+        *self == Self::Equal
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -90,6 +119,15 @@ pub struct ThreadMillReport {
     pub helical_turns: usize,
     pub open_columns_proven: usize,
     pub stock_model: &'static str,
+    /// The largest pass's share of the thread's section over the smallest's
+    /// (the section grows with the square of the depth): 1 for one pass or
+    /// constant-area passes, 2n - 1 for n equal steps. Spring passes, which
+    /// remove nothing, are left out.
+    pub pass_area_spread: f64,
+    #[serde(skip_serializing_if = "RadialSchedule::is_equal")]
+    pub radial_schedule: RadialSchedule,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full_profile: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,6 +308,19 @@ impl ThreadMillPlan {
                     "radial_passes must be at least 1".into(),
                 ),
                 (
+                    !op.full_profile
+                        || (def.cutting_length_mm >= op.top_z_mm - op.bottom_z_mm - guard
+                            && op.top_z_mm - op.bottom_z_mm >= op.pitch_mm - guard),
+                    format!(
+                        "full_profile needs the cutter's teeth over the whole thread: its cutting length {} must cover the {} mm from bottom_z_mm {} to top_z_mm {}, and the thread must be at least one pitch ({}) long; use a longer full-profile thread mill, shorten the thread, or leave full_profile out for a single-profile tool",
+                        def.cutting_length_mm,
+                        op.top_z_mm - op.bottom_z_mm,
+                        op.bottom_z_mm,
+                        op.top_z_mm,
+                        op.pitch_mm
+                    ),
+                ),
+                (
                     op.plunge_mm_min > 0.,
                     format!("plunge_mm_min {} must be positive", op.plunge_mm_min),
                 ),
@@ -310,17 +361,37 @@ impl ThreadMillPlan {
         let rotation = if op.internal == op.climb { 1. } else { -1. };
         let handed = if op.right_hand { 1. } else { -1. };
         let up = rotation * handed > 0.;
-        let (start_z, end_z) = if up {
-            (op.bottom_z_mm, op.top_z_mm)
+        // A full-profile tool's lowest tooth runs one pitch of the helix from
+        // the thread's bottom; the teeth above it cut the rest.
+        let high = if op.full_profile {
+            op.bottom_z_mm + op.pitch_mm
         } else {
-            (op.top_z_mm, op.bottom_z_mm)
+            op.top_z_mm
+        };
+        let (start_z, end_z) = if up {
+            (op.bottom_z_mm, high)
+        } else {
+            (high, op.bottom_z_mm)
         };
         let steps = op.radial_passes as usize;
+        let share = |k: usize| {
+            let part = k as f64 / steps as f64;
+            match op.radial_schedule {
+                RadialSchedule::Equal => part,
+                RadialSchedule::ConstantArea => part.sqrt(),
+            }
+        };
         let mut radii: Vec<f64> = (1..=steps)
-            .map(|k| start_radius + (final_radius - start_radius) * k as f64 / steps as f64)
+            .map(|k| start_radius + (final_radius - start_radius) * share(k))
             .collect();
+        // Each pass's share of the section: the difference of squared depths.
+        let areas: Vec<f64> = (1..=steps)
+            .map(|k| share(k).powi(2) - share(k - 1).powi(2))
+            .collect();
+        let pass_area_spread = areas.iter().copied().fold(0., f64::max)
+            / areas.iter().copied().fold(f64::INFINITY, f64::min);
         radii.extend(std::iter::repeat_n(final_radius, op.spring_passes as usize));
-        let turns_exact = (op.top_z_mm - op.bottom_z_mm) / op.pitch_mm;
+        let turns_exact = (high - op.bottom_z_mm) / op.pitch_mm;
         crate::resources::check_memory(radii.len() as u128 * 8, "thread passes")?;
         let report = ThreadMillReport {
             strategy: "thread_mill",
@@ -336,6 +407,9 @@ impl ThreadMillPlan {
             helical_turns: 0,
             open_columns_proven: 0,
             stock_model: "tooth as a flat disk (with neck): the stock shows the swept tooth envelope, not the thread form",
+            pass_area_spread,
+            radial_schedule: op.radial_schedule,
+            full_profile: op.full_profile,
         };
         let heights = crate::heights::Heights::resolve(
             op.clearance_z_mm,

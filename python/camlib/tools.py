@@ -224,9 +224,12 @@ def ThreadMill(
     material="carbide",
     name=None,
 ):
-    """Single-profile thread mill: a tooth of ``diameter`` and ``tooth_height``
-    on a neck. Modeled as a flat, non-center-cutting cutter with a neck, so
-    the stock shows the swept tooth envelope (not the thread form)."""
+    """Thread mill: a tooth of ``diameter`` and ``tooth_height`` on a neck.
+    Modeled as a flat, non-center-cutting cutter with a neck, so the stock
+    shows the swept tooth envelope (not the thread form). A full-profile
+    (multi-tooth) mill is the same with ``tooth_height`` the length its teeth
+    cover: ``ThreadMilling(full_profile=True)`` then cuts the thread in one
+    turn."""
     return _cutter(
         id,
         {"kind": "flat"},
