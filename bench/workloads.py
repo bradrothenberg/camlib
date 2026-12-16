@@ -471,6 +471,14 @@ def _chamfer():
     return _options(_support("chamfer").chamfer_job())
 
 
+def _chamfer_feed_height():
+    """The chamfer job with the chamfer's rapid descent to 0.5 mm above the stock (#35)."""
+    config = _chamfer()
+    *before, chamfer = config["operations"]
+    config["operations"] = (*before, replace(chamfer, feed_z_mm=10.5))
+    return config
+
+
 def _trace():
     import camlib
     import test_trace as t
@@ -1286,6 +1294,14 @@ WORKLOADS = (
         "Chamfer the top edges of an annulus",
         {"rough-profile": ("Contour", 28), "top-bevel": ("Chamfer", 35)},
         _chamfer,
+        _solid("chamfer"),
+    ),
+    Workload(
+        "chamfer-feed-height",
+        "mill",
+        "The same chamfer entered by rapid to 0.5 mm above the stock, then feed (feed_z_mm)",
+        {"rough-profile": ("Contour", 28), "top-bevel": ("Chamfer", 35)},
+        _chamfer_feed_height,
         _solid("chamfer"),
     ),
     Workload("trace", "mill", "Engrave a rectangle and a hook", {"engrave": ("Trace", 36)}, _trace),

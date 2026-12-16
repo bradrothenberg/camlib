@@ -1869,6 +1869,33 @@ cone. Finer stock bounds can resolve an uncertain result.
 Standalone planning with only a `StockSpec` cannot check a previously cut
 wall or boss. Use a streamed setup to check the remaining stock.
 
+**Inside corners (#35).** The tool axis runs on the boundary's offset. Round
+a convex corner of the part that is an arc, and the chamfer is whole. Inside a
+corner of the part the axis turns on the spot and the cone cannot follow the
+walls in, so the chamfer's top edge there is rounder than the walls' edges
+meeting. The report lists every such corner in `inside_corners`: the `loop`,
+`at_mm` (where the axis turns), `angle_deg` (the angle of the corner) and
+`unreached_mm`, and gives the greatest as `max_unreached_corner_mm` (0 for a
+part without inside corners).
+- `unreached_mm` is how far the edge the straight walls get lies beyond the
+  cone in the corner: the farthest point of that edge from the axis' corner,
+  less the cone's radius at the chamfer's top. It is computed exactly from
+  the boundary's lines and arcs, not from the stock.
+- For two straight walls meeting at `angle_deg` it is the axis offset
+  (`applied_axis_offset_mm`) times (1 / sin(angle / 2) − 1): 0.31 mm in a
+  square corner with a 0.5 mm tip flat and the default 0.5 mm tip clearance.
+  A smaller `tip_clearance_mm` or a sharper tip brings the axis nearer the
+  wall and the amount down in proportion.
+- An inside corner filleted with a radius the axis offset fits inside is not a
+  corner of the path and leaves nothing; a smaller fillet leaves its share
+  ((offset − radius) times the same factor for straight walls).
+
+`feed_z_mm` (the height where the rapid descent ends and the plunge feed
+begins; default the clearance height) matters most on a short operation like
+a chamfer. On the benchmark's annulus (`chamfer` against
+`chamfer-feed-height`, 0.5 mm above the stock): the chamfer's cycle goes
+from 11.197 to 10.217 s with the same material removed.
+
 ## Deburr: `Deburr`
 
 Required: `surface` (the finished part as a `SurfaceMesh`), `levels`, the

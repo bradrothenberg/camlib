@@ -789,3 +789,49 @@ fn a_chamfer_takes_arc_leads_on_the_side_away_from_the_part() {
     let least = nearest_to_box(&leads, (0., 0., 100., 60.));
     assert!(least >= 0.755 - 1e-3, "{least}");
 }
+
+// #35: each inside corner of the part is reported with the exact amount of
+// the chamfer's top edge the cone leaves there. For two straight walls it is
+// the axis offset times (1 / sin(angle / 2) - 1); a part without inside
+// corners reports none.
+#[test]
+fn inside_corners_report_the_exact_unreached_amount() {
+    use camlib::planar::{Boundary, Component};
+    let m = fixture();
+    let cancel = AtomicBool::new(false);
+    let spec = m.stock.height().unwrap();
+    let plan = |points: &[[f64; 2]]| {
+        let mut op = operation();
+        op.boundaries = Boundaries::Outer;
+        op.region = PlanarRegion {
+            version: 1,
+            units: "mm".into(),
+            name: "part".into(),
+            boundary_error_mm: 1e-4,
+            source: serde_json::Value::Null,
+            components: vec![Component {
+                outer: Boundary {
+                    vertices: points.iter().map(|p| [p[0], p[1], 0.]).collect(),
+                },
+                holes: vec![],
+            }],
+        };
+        ChamferPlan::prepare(op, &m.tools[1], spec, m.initial_position_mm, 1, &cancel).unwrap()
+    };
+    let square = plan(&[[10., 10.], [30., 10.], [30., 30.], [10., 30.]]);
+    assert!(square.report().inside_corners.is_empty());
+    assert_eq!(square.report().max_unreached_corner_mm, 0.);
+    // An L with its inside corner at (20, 20).
+    let l = plan(&[[10., 10.], [30., 10.], [30., 20.], [20., 20.], [20., 30.], [10., 30.]]);
+    let report = l.report();
+    assert_eq!(report.inside_corners.len(), 1);
+    let corner = &report.inside_corners[0];
+    let offset = report.applied_axis_offset_mm;
+    assert!((corner.angle_deg - 90.).abs() < 1e-9);
+    // The axis turns on the bisector, the offset from both walls.
+    assert!((corner.at_mm[0] - (20. + offset)).abs() < 1e-6);
+    assert!((corner.at_mm[1] - (20. + offset)).abs() < 1e-6);
+    let expected = offset * (std::f64::consts::SQRT_2 - 1.);
+    assert!((corner.unreached_mm - expected).abs() < 1e-6, "{}", corner.unreached_mm);
+    assert_eq!(report.max_unreached_corner_mm, corner.unreached_mm);
+}

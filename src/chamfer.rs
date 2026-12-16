@@ -78,6 +78,11 @@ pub struct ChamferReport {
     pub loops_completed: usize,
     pub target_proof: &'static str,
     pub edge_completion: &'static str,
+    /// Every inside corner of the tool path, with the exact amount of the
+    /// chamfer's top edge the cone cannot reach there (#35), and the
+    /// greatest of them (0 without inside corners).
+    pub inside_corners: Vec<InsideCorner>,
+    pub max_unreached_corner_mm: f64,
 }
 pub struct ChamferPlan {
     op: ChamferOperation,
@@ -91,6 +96,154 @@ pub struct ChamferPlan {
     /// the committed stock instead (`reach::MoveDepth`).
     move_depth: Option<crate::reach::MoveDepth>,
     admitted_stock: Option<(u64, ToolAssembly, Vec3)>,
+}
+/// An inside corner of the part as the chamfer leaves it (#35).
+#[derive(Clone, Debug, Serialize)]
+pub struct InsideCorner {
+    /// The tool-path loop (as `loops` counts them).
+    #[serde(rename = "loop")]
+    pub loop_index: usize,
+    /// Where the tool axis turns the corner.
+    pub at_mm: [f64; 2],
+    /// The angle the tool path turns through there, inside the corner.
+    pub angle_deg: f64,
+    /// How far the chamfer's top edge in the corner is beyond the cone: the
+    /// farthest point of that edge from the tool axis at the corner, less
+    /// the cone's radius at the chamfer's top.
+    pub unreached_mm: f64,
+}
+fn arc_holds(s: Stroke, p: [f64; 2]) -> bool {
+    let Some((c, sweep)) = s.arc else {
+        return false;
+    };
+    let turn =
+        ((p[1] - c[1]).atan2(p[0] - c[0]) - (s.a[1] - c[1]).atan2(s.a[0] - c[0])) * sweep.signum();
+    turn.rem_euclid(std::f64::consts::TAU) <= sweep.abs()
+}
+/// Where the ray from `c` along the unit `n` meets the stroke.
+fn ray_hits(c: [f64; 2], n: [f64; 2], s: Stroke, found: &mut Vec<[f64; 2]>) {
+    match s.arc {
+        None => {
+            let d = [s.b[0] - s.a[0], s.b[1] - s.a[1]];
+            let det = d[0] * n[1] - d[1] * n[0];
+            if det == 0. {
+                return;
+            }
+            let w = [s.a[0] - c[0], s.a[1] - c[1]];
+            // c + t n = a + u d
+            let t = (d[0] * w[1] - d[1] * w[0]) / det;
+            let u = (n[0] * w[1] - n[1] * w[0]) / det;
+            if t > 0. && (0. ..=1.).contains(&u) {
+                found.push([c[0] + t * n[0], c[1] + t * n[1]]);
+            }
+        }
+        Some((centre, _)) => {
+            let radius = (s.a[0] - centre[0]).hypot(s.a[1] - centre[1]);
+            let w = [c[0] - centre[0], c[1] - centre[1]];
+            let b = w[0] * n[0] + w[1] * n[1];
+            let disc = b * b - (w[0] * w[0] + w[1] * w[1] - radius * radius);
+            if disc < 0. {
+                return;
+            }
+            for t in [-b - disc.sqrt(), -b + disc.sqrt()] {
+                let p = [c[0] + t * n[0], c[1] + t * n[1]];
+                if t > 0. && arc_holds(s, p) {
+                    found.push(p);
+                }
+            }
+        }
+    }
+}
+/// The inside corners of the tool-axis loops (#35). The axis runs on the
+/// boundary's offset, which turns sharply only inside a corner of the part
+/// (round a convex corner it is an arc). There the cone, whose radius at the
+/// chamfer's top is `reach`, cannot follow the walls into the corner. The
+/// edge the walls get, `edge` (the boundary offset into the part by the
+/// cone's reach beyond the axis offset), has a piece whose nearest point of
+/// the axis is the corner itself: the unreached amount is the greatest
+/// distance of that piece from the corner, less `reach`. It is greatest at
+/// an end of an edge stroke, at an arc's point opposite the corner, or
+/// where the piece ends (on the axis normals at the corner), so those are
+/// the points examined, exactly from the lines and arcs. For two straight
+/// walls meeting at the angle the report gives, it is the axis offset times
+/// (1 / sin(angle / 2) - 1).
+fn inside_corners(
+    loops: &[profiles::ProfileLoop],
+    edge: &PlanarRegion,
+    reach: f64,
+    tolerance: f64,
+) -> Vec<InsideCorner> {
+    let edge: Vec<Stroke> = edge
+        .components
+        .iter()
+        .flat_map(|c| std::iter::once(&c.outer).chain(&c.holes))
+        .flat_map(Stroke::from_boundary)
+        .collect();
+    let mut corners = vec![];
+    for (loop_index, ring) in loops.iter().enumerate() {
+        let n = ring.strokes.len();
+        for k in 0..n {
+            let (before, after) = (ring.strokes[(k + n - 1) % n], ring.strokes[k]);
+            let (t_in, t_out) = (before.tangent(true), after.tangent(false));
+            let norm = |v: [f64; 2]| {
+                let l = v[0].hypot(v[1]);
+                [v[0] / l, v[1] / l]
+            };
+            let (t_in, t_out) = (norm(t_in), norm(t_out));
+            let cross = t_in[0] * t_out[1] - t_in[1] * t_out[0];
+            let dot = t_in[0] * t_out[0] + t_in[1] * t_out[1];
+            if cross.abs() <= 1e-9 && dot > 0. {
+                continue;
+            }
+            let at = after.a;
+            // The part is outside the turn: to the right of a left turn.
+            let side = if cross > 0. { 1. } else { -1. };
+            let normals = [t_in, t_out].map(|t| [side * t[1], -side * t[0]]);
+            let inside = std::f64::consts::PI - cross.atan2(dot).abs();
+            let limit = reach / (inside / 2.).sin() + 64. * tolerance;
+            let mut points: Vec<[f64; 2]> = vec![];
+            for &s in &edge {
+                points.push(s.a);
+                if let Some((centre, _)) = s.arc {
+                    let v = [centre[0] - at[0], centre[1] - at[1]];
+                    let l = v[0].hypot(v[1]);
+                    if l > 0. {
+                        let radius = (s.a[0] - centre[0]).hypot(s.a[1] - centre[1]);
+                        let far = [centre[0] + radius * v[0] / l, centre[1] + radius * v[1] / l];
+                        if arc_holds(s, far) {
+                            points.push(far);
+                        }
+                    }
+                }
+                for normal in normals {
+                    ray_hits(at, normal, s, &mut points);
+                }
+            }
+            let mut farthest = reach;
+            for p in points {
+                let distance = (p[0] - at[0]).hypot(p[1] - at[1]);
+                if distance <= farthest || distance > limit {
+                    continue;
+                }
+                // Only where the corner is the axis' nearest point.
+                let nearest = ring
+                    .strokes
+                    .iter()
+                    .map(|s| profiles::stroke_nearest(s, p, 0.).0)
+                    .fold(f64::INFINITY, f64::min);
+                if nearest >= distance - 64. * tolerance {
+                    farthest = distance;
+                }
+            }
+            corners.push(InsideCorner {
+                loop_index,
+                at_mm: at,
+                angle_deg: inside.to_degrees(),
+                unreached_mm: farthest - reach,
+            });
+        }
+    }
+    corners
 }
 fn region(source: &PlanarRegion, components: Vec<Component>) -> PlanarRegion {
     PlanarRegion {
@@ -562,6 +715,20 @@ impl ChamferPlan {
             options,
             cancel,
         )?;
+        // The edge the straight walls get at the chamfer's top: the cone
+        // (radius d + width there) reaches that far beyond the axis offset.
+        let walls_edge = target_top(
+            source.definition(),
+            d + op.width_mm - applied,
+            op.boundaries,
+            options,
+        )?;
+        let corners = inside_corners(
+            &prepared.loops,
+            &walls_edge,
+            d + op.width_mm,
+            op.tolerance_mm,
+        );
         let passes = (op.width_mm / width_step).ceil() as usize;
         if passes == 0 || first_id == 0 || first_id.checked_add(1).is_none() {
             return Err("chamfer exceeds bounded width passes/motions/IDs".into());
@@ -748,7 +915,9 @@ impl ChamferPlan {
             cut_edges_emitted: 0,
             loops_completed: 0,
             target_proof: "continuous flat proxy axis tube + analytic cone/eroded-reference sections; real assembly checks other original components",
-            edge_completion: "not_certified; concave/inaccessible corner residual requires independent material checks",
+            edge_completion: "inside corners: the amount of the top edge beyond the cone is in inside_corners, exact from the line and arc geometry; elsewhere not_certified, material checks stay independent",
+            max_unreached_corner_mm: corners.iter().map(|c| c.unreached_mm).fold(0., f64::max),
+            inside_corners: corners,
         };
         let heights = crate::heights::Heights::resolve(
             op.clearance_z_mm,
