@@ -133,6 +133,50 @@ pub(crate) struct TabPlan {
     pub ramp: bool,
     pub centers: Vec<Vec<f64>>,
 }
+/// Evenly spaced tab centres (arc lengths along a tool-center loop), each
+/// moved the shortest way onto a straight stroke that holds the whole tab:
+/// `room` either side of its centre (#28). A tab moves only inside its own
+/// share of the loop (the loop length over the tab count, less `room` at each
+/// end), so neighbouring tabs and the loop start keep the room the even
+/// spacing was checked for, and the order does not change. Returns the
+/// centres and the indices of the tabs that had no such stroke and stayed.
+pub(crate) fn tab_centers_on_straights(
+    strokes: &[Stroke],
+    even: &[f64],
+    room: f64,
+) -> (Vec<f64>, Vec<usize>) {
+    let mut straights = vec![];
+    let mut at = 0.;
+    for s in strokes {
+        let length = stroke_length(s);
+        if s.arc.is_none() && length >= 2. * room {
+            straights.push((at + room, at + length - room));
+        }
+        at += length;
+    }
+    let share = at / even.len() as f64;
+    let (mut centers, mut kept) = (vec![], vec![]);
+    for (k, &center) in even.iter().enumerate() {
+        let (low, high) = (k as f64 * share + room, (k + 1) as f64 * share - room);
+        let mut best: Option<f64> = None;
+        for &(from, to) in &straights {
+            let (from, to) = (from.max(low), to.min(high));
+            if from > to {
+                continue;
+            }
+            // The first of equally near stretches, in loop order.
+            let moved = center.clamp(from, to);
+            if best.is_none_or(|b| (moved - center).abs() < (b - center).abs()) {
+                best = Some(moved);
+            }
+        }
+        if best.is_none() {
+            kept.push(k);
+        }
+        centers.push(best.unwrap_or(center));
+    }
+    (centers, kept)
+}
 pub(crate) fn stroke_length(s: &Stroke) -> f64 {
     // Ramp Z is interpolated by accumulated stroke length. A host-libm
     // rounding difference here can create a different downstream junction.
@@ -1625,6 +1669,40 @@ mod tab_position_tests {
             });
         }
         (part, path)
+    }
+    #[test]
+    fn even_tabs_move_the_shortest_way_onto_straights_inside_their_share() {
+        // The loop: four 10 mm lines, each followed by a quarter arc of
+        // radius 2 (length pi). Three even tabs with 2 mm of room each side.
+        let (_, path) = square();
+        let arc = 2. * FRAC_PI_2;
+        let length = 4. * (10. + arc);
+        let even: Vec<f64> = (0..3).map(|k| (k as f64 + 0.5) * length / 3.).collect();
+        let (centers, kept) = tab_centers_on_straights(&path, &even, 2.);
+        assert!(kept.is_empty());
+        // Tab 0 (8.76) reached into the first arc (from 10): back to 8, where
+        // its end is on the line. Tab 1 (26.28) sat on the join of the second
+        // arc and the third line (from 2 * (10 + arc)): forward to 2 mm in.
+        // Tab 2 (43.81) is inside the fourth line and does not move.
+        assert_eq!(centers[0], 8.);
+        assert!((centers[1] - (2. * (10. + arc) + 2.)).abs() < 1e-12);
+        assert_eq!(centers[2], even[2]);
+        // Every moved tab is whole on one line, inside its share, in order.
+        let share = length / 3.;
+        for (k, &c) in centers.iter().enumerate() {
+            let (mut at, mut on_line) = (0., false);
+            for s in &path {
+                let l = stroke_length(s);
+                on_line |= s.arc.is_none() && c - 2. >= at - 1e-9 && c + 2. <= at + l + 1e-9;
+                at += l;
+            }
+            assert!(on_line, "tab {k} at {c}");
+            assert!(c - 2. >= k as f64 * share && c + 2. <= (k + 1) as f64 * share);
+        }
+        // No line holds a tab needing 6 mm each side: all stay, all named.
+        let (centers, kept) = tab_centers_on_straights(&path, &even, 6.);
+        assert_eq!(centers, even);
+        assert_eq!(kept, [0, 1, 2]);
     }
     #[test]
     fn points_map_to_the_tool_path_beside_them_and_corners_to_the_arc_middle() {

@@ -1151,6 +1151,17 @@ straight up and over (not allowed with wear compensation). Tabs are spread
 evenly along each loop, away from its start; the operation refuses tabs that
 do not fit.
 
+`Tabs(..., on_straights=True)` keeps evenly spaced tabs off corners (#28).
+Each tab moves the shortest way onto a straight stretch of its loop that holds
+the whole tab, its ramps and the tool either side, as CAM systems place tabs
+on straight edges (FreeCAD CAM, Tag dressup; Fusion 2D Contour tabs). A tab
+moves only inside its own share of the loop (the loop length over the tab
+count), so the order, the room between tabs and the room at the loop start
+are those the even spacing was checked for. A tab whose share has no straight
+stretch with room (a round part, a short edge) stays at its even position and
+the report's `diagnostics` name it. Unset, tabs are placed exactly as before.
+It cannot be combined with `positions_mm`.
+
 `Tabs(width_mm, height_mm, positions_mm=[(x, y), ...])` puts one tab at each
 given point instead, for example to keep tabs off a feature or to hold a part
 where it must stay held. This is the "at points" tab positioning of commercial

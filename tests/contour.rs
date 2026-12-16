@@ -385,6 +385,7 @@ fn holding_tabs_leave_material_on_the_lower_passes_only() {
             spacing_mm: None,
             positions_mm: None,
             position_tolerance_mm: None,
+            on_straights: false,
             shape,
         });
         let mut p = plan(op).unwrap();
@@ -440,6 +441,7 @@ fn holding_tabs_leave_material_on_the_lower_passes_only() {
         spacing_mm: None,
         positions_mm: None,
         position_tolerance_mm: None,
+        on_straights: false,
         shape: TabShape::Rectangle,
     });
     assert!(plan(op.clone()).err().unwrap().contains("triangular"));
@@ -460,6 +462,7 @@ fn tabs_at(points: &[[f64; 2]], shape: TabShape) -> Tabs {
         spacing_mm: None,
         positions_mm: Some(points.to_vec()),
         position_tolerance_mm: Some(0.01),
+        on_straights: false,
         shape,
     }
 }
@@ -617,6 +620,7 @@ fn tabs_at_the_even_positions_are_the_evenly_spaced_tabs() {
         count: Some(4),
         positions_mm: None,
         position_tolerance_mm: None,
+        on_straights: false,
         ..tabs_at(&[], TabShape::Triangle)
     });
     let mut given = even.clone();
@@ -1091,6 +1095,7 @@ fn wall_passes_cut_outermost_first_and_finish_where_one_pass_does() {
         spacing_mm: None,
         positions_mm: None,
         position_tolerance_mm: None,
+        on_straights: false,
         shape: TabShape::Rectangle,
     });
     let error = plan(op).err().unwrap();

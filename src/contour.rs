@@ -129,6 +129,14 @@ pub struct Tabs {
     /// as the nearest point on it. Required with `positions_mm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position_tolerance_mm: Option<f64>,
+    /// With `count`/`spacing_mm`: move each evenly spaced tab the shortest
+    /// way onto a straight stretch of its loop that holds the whole tab and
+    /// its ramps, inside that tab's own share of the loop (#28: tabs on
+    /// straight stretches away from corners, as established CAM places
+    /// them). A tab with no such stretch stays at its even position and is
+    /// named in the report's diagnostics.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_straights: bool,
     pub shape: TabShape,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1105,6 +1113,9 @@ impl ContourPlan {
                 if t.positions_mm.is_some() && (t.count.is_some() || t.spacing_mm.is_some()) {
                     return Err("tabs are placed either at positions_mm or evenly by count or spacing_mm, not both: give only one of them".into());
                 }
+                if t.positions_mm.is_some() && t.on_straights {
+                    return Err("tabs on_straights moves evenly spaced tabs: with positions_mm each tab is where its point says, so give one or the other".into());
+                }
                 if t.positions_mm.is_none() && t.position_tolerance_mm.is_some() {
                     return Err("tabs position_tolerance_mm applies only to positions_mm: give positions_mm or remove it".into());
                 }
@@ -1166,7 +1177,8 @@ impl ContourPlan {
                 }
                 let centers = loops
                     .iter()
-                    .map(|ring| {
+                    .enumerate()
+                    .map(|(index, ring)| {
                         let length: f64 = ring.iter().map(crate::profiles::stroke_length).sum();
                         let n = t.count.map_or_else(
                             || (length / t.spacing_mm.unwrap()).round().max(1.) as usize,
@@ -1180,7 +1192,18 @@ impl ContourPlan {
                                 t.width_mm
                             ));
                         }
-                        Ok((0..n).map(|k| (k as f64 + 0.5) * length / n as f64).collect())
+                        let even: Vec<f64> = (0..n).map(|k| (k as f64 + 0.5) * length / n as f64).collect();
+                        if !t.on_straights {
+                            return Ok(even);
+                        }
+                        let (centers, kept) =
+                            crate::profiles::tab_centers_on_straights(ring, &even, half + ramp + guard);
+                        for k in kept {
+                            report.diagnostics.push(format!(
+                                "tabs: tab {k} of loop {index} has no straight stretch with room for it in its share of the loop and stays at its even position"
+                            ));
+                        }
+                        Ok(centers)
                     })
                     .collect::<Result<Vec<Vec<f64>>, String>>()?;
                 Ok(crate::profiles::TabPlan { top, half, ramp: t.shape == TabShape::Triangle, centers })

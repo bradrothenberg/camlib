@@ -1625,7 +1625,13 @@ class Tabs:
     is taken as the nearest point on it; a point farther away is refused, and
     so are tabs that overlap or sit where the tool enters and leaves the loop.
     A loop with no point gets NO tab: a hole's slug, or a part, without a tab
-    is cut free."""
+    is cut free.
+
+    ``on_straights=True`` (with ``count`` or ``spacing_mm``) moves each evenly
+    spaced tab the shortest way onto a straight stretch of its loop that holds
+    the whole tab and its ramps, so no tab sits on a corner (#28). A tab moves
+    only inside its own share of the loop; one with no such stretch stays at
+    its even position and the report's diagnostics name it."""
 
     width_mm: float
     height_mm: float
@@ -1634,11 +1640,16 @@ class Tabs:
     shape: str = "triangle"
     positions_mm: tuple | None = None
     position_tolerance_mm: float = 0.01
+    on_straights: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        if type(self.on_straights) is not bool:
+            raise ValueError("tabs on_straights must be a boolean")
         if self.positions_mm is not None:
             if self.count is not None or self.spacing_mm is not None:
                 raise ValueError("give tabs either positions_mm or count/spacing_mm, not both")
+            if self.on_straights:
+                raise ValueError("tabs on_straights moves evenly spaced tabs: give it or positions_mm, not both")
             points = tuple(tuple(float(n) for n in p) for p in self.positions_mm)
             if not points or any(len(p) != 2 for p in points):
                 raise ValueError("tab positions_mm must be a non-empty sequence of (x, y) points")
@@ -1659,6 +1670,8 @@ class Tabs:
             result["count"] = self.count
         else:
             result["spacing_mm"] = self.spacing_mm
+        if self.on_straights:
+            result["on_straights"] = True
         return result
 
 

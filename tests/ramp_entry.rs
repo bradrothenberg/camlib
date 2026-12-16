@@ -891,6 +891,7 @@ fn contour_ramp_refusals_and_default_serialisation() {
             spacing_mm: None,
             positions_mm: None,
             position_tolerance_mm: None,
+            on_straights: false,
             shape: camlib::contour::TabShape::Triangle,
         })
     });
