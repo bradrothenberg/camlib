@@ -1,0 +1,25 @@
+{
+  "name": "pocket-open-link-feed",
+  "operations": {
+    "open": {
+      "air_cut_mm": 157.33,
+      "cut_mm": 1149.321,
+      "cycle_seconds_exact_stop": 130.661,
+      "cycle_seconds_tangent": 130.661,
+      "link_mm": 23.332,
+      "moves": 42,
+      "plunges": 4,
+      "rapid_mm": 70.768,
+      "removed_mm3": 3135.992,
+      "retracts": 4
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 130.661,
+    "cycle_seconds_tangent": 130.661,
+    "material": null,
+    "moves": 42,
+    "post_error": null,
+    "posted_blocks": 65
+  }
+}

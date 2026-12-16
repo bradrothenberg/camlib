@@ -1,0 +1,37 @@
+{
+  "name": "rest-pocket-walls-link-feed",
+  "operations": {
+    "rest": {
+      "air_cut_mm": 347.574,
+      "cut_mm": 654.306,
+      "cycle_seconds_exact_stop": 92.625,
+      "cycle_seconds_tangent": 92.401,
+      "link_mm": 230.311,
+      "moves": 88,
+      "plunges": 10,
+      "rapid_mm": 326.271,
+      "removed_mm3": 21.12,
+      "retracts": 20
+    },
+    "rough": {
+      "air_cut_mm": 12.0,
+      "cut_mm": 891.254,
+      "cycle_seconds_exact_stop": 107.276,
+      "cycle_seconds_tangent": 107.276,
+      "link_mm": 47.272,
+      "moves": 66,
+      "plunges": 4,
+      "rapid_mm": 123.835,
+      "removed_mm3": 3971.19,
+      "retracts": 8
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 199.901,
+    "cycle_seconds_tangent": 199.677,
+    "material": null,
+    "moves": 154,
+    "post_error": null,
+    "posted_blocks": 185
+  }
+}
