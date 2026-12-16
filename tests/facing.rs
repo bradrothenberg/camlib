@@ -958,3 +958,68 @@ fn pass_angle_rows_run_along_it_enter_off_the_stock_and_face_it_flat() {
     let error = FacingPlan::prepare(op, &m.tools[0], &spec, m.initial_position_mm, 1, &cancel).err().unwrap();
     assert!(error.contains("disagree"), "{error}");
 }
+
+// #24: with `engagement_band` every row cuts one equal width of the stock
+// inside the band, the last row still runs the edge overlap past the far
+// edge, and the swept stock is faced everywhere. Checked from the motions and
+// the stock's own numbers.
+#[test]
+fn engagement_band_rows_cut_one_equal_width_inside_the_band() {
+    let cancel = AtomicBool::new(false);
+    let m = fixture();
+    let spec = m.stock.height().unwrap().clone();
+    let diameter = m.tools[0].cutter.diameter_mm;
+    let (low, high) = (spec.min_mm[1], spec.max_mm[1]);
+    let mut op = operation();
+    op.axis = TraverseAxis::X;
+    op.engagement_band = Some([0.5, 0.7]);
+    let overlap = op.edge_overlap_mm.unwrap_or(0.1 * diameter);
+    let mut p = plan(op.clone(), &m);
+    let mut stock = Stock::new(spec.clone()).unwrap();
+    let mut rows: Vec<f64> = Vec::new();
+    let mut error = 0f64;
+    while let Some(motion) = p.next_motion_with_stock(&stock, &cancel).unwrap() {
+        if motion.kind == MoveKind::Cut {
+            let y = motion.curve.start()[1];
+            assert_eq!(y, motion.curve.end()[1]);
+            if !rows.contains(&y) {
+                rows.push(y);
+            }
+        }
+        error = error.max(commit(&mut stock, &motion, &m));
+    }
+    rows.sort_by(f64::total_cmp);
+    let width = (high - low) / rows.len() as f64;
+    assert!(width >= 0.5 * diameter - 1e-9 && width <= 0.7 * diameter + 1e-9);
+    assert!(width <= op.stepover_mm + 1e-9);
+    let mut reached = low;
+    for (k, y) in rows.iter().enumerate() {
+        // No strip is left between a row and what was reached before it.
+        assert!(y - diameter / 2. <= reached + 1e-9);
+        let far = (y + diameter / 2.).min(high);
+        assert!((far - reached - width).abs() < 1e-6, "row {k} cuts {}", far - reached);
+        reached = far;
+    }
+    let last = rows[rows.len() - 1] + diameter / 2.;
+    assert!((last - high - overlap).abs() < 1e-3);
+    let report = p.report();
+    assert_eq!(report.rows_per_pass, rows.len());
+    assert!((report.row_engagement_mm.unwrap() - width).abs() < 1e-9);
+    assert!((report.row_engagement_fraction.unwrap() - width / diameter).abs() < 1e-9);
+    // The whole top is at the floor.
+    for h in stock.cells() {
+        assert!(h.upper_mm <= op.floor_z_mm + error + 1e-8, "left above the floor: {h:?}");
+        assert!(h.lower_mm >= op.floor_z_mm - error - 1e-8, "gouged floor: {h:?}");
+    }
+
+    // Refused by name: a band the stepover cannot reach, and a band the wrong way round.
+    let mut high_band = op.clone();
+    high_band.engagement_band = Some([0.95, 1.]);
+    high_band.stepover_mm = 0.5 * diameter;
+    let refused = FacingPlan::prepare(high_band, &m.tools[0], &spec, m.initial_position_mm, 1, &cancel);
+    assert!(refused.err().unwrap().contains("no row layout keeps every row's width of cut"));
+    let mut reversed = op.clone();
+    reversed.engagement_band = Some([0.8, 0.6]);
+    let refused = FacingPlan::prepare(reversed, &m.tools[0], &spec, m.initial_position_mm, 1, &cancel);
+    assert!(refused.err().unwrap().contains("0 < low <= high <= 1"));
+}

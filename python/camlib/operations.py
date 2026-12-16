@@ -1827,6 +1827,12 @@ class Facing:
     # Pass angle in degrees from +X (#618), in place of axis: 0/180 is axis 'x' and 90/270 axis 'y', exactly;
     # any other angle runs the rows along it and steps them toward the angle plus 90 degrees.
     pass_angle_deg: float | None = field(default=None, kw_only=True)
+    # The band every row's width of cut must lie in (#24): (low, high) as fractions of the cutter's floor-cutting
+    # diameter, for example (0.6, 0.8). The rows are laid out for it (the fewest rows cutting one equal width, no wider than stepover_mm
+    # and the band's top; the first row enters at that width instead of the diameter less the edge overlap) and a
+    # layout below it is refused. The report gives row_engagement_mm and row_engagement_fraction.
+    # None: rows stepover_mm apart from the first at the diameter less the overlap.
+    engagement_band: tuple | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
@@ -1838,6 +1844,11 @@ class Facing:
         for key in ('retract_z_mm', 'feed_z_mm', 'auto_rapid_mm_min', 'bottom_allowance_mm', 'pass_angle_deg'):
             if result[key] is None:
                 result.pop(key)
+        band = result.pop("engagement_band")
+        if band is not None:
+            if isinstance(band, (str, bytes)) or len(band) != 2:
+                raise ValueError("engagement_band must be (low, high) fractions of the cutter diameter")
+            result["engagement_band"] = [float(band[0]), float(band[1])]
         return result
 
 

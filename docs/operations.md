@@ -151,6 +151,32 @@ scoring budget. An explicit axis remains available for larger routes. Only
 the selected route streams, through the same independent geometry and posting
 checks. Scoring cannot establish fixture or machine clearance.
 
+`engagement_band=(low, high)` (#24, unset by default) declares the band every
+row's width of cut must lie in, as fractions of the cutter's floor-cutting
+diameter, and lays the rows out for it.
+- Without it the rows are `stepover_mm` apart from a first row that cuts the
+  diameter less `edge_overlap_mm` (90% of the diameter by default), whatever
+  the stepover.
+- With it the stock's width across the rows is divided into the fewest rows
+  that each cut one equal width, at most `stepover_mm`, the band's top and
+  what the cutter still spans together with the edge overlap. The first row
+  enters at that width, with the rest of the cutter off the stock; the last
+  row, as always, runs `edge_overlap_mm` past the far edge.
+- A width below the band's bottom is refused, naming the rows, their width
+  and what limits it. Nothing is cut outside the band.
+- The report gives `row_engagement_mm` and `row_engagement_fraction`;
+  `row_pitch_mm` is then that width.
+- It needs rows along X or Y (with a pass angle the rows cross the stock's
+  corners at every width) and is refused with limits that reach the passes
+  (the rows are stopped there and a pass follows each limit's edge at
+  whatever width is left). `axis="auto"` works with it.
+- The band is the caller's: camlib assumes no cutter data. A maker's rule for
+  a face mill is a cutter diameter 20 to 50% larger than the width of cut
+  (a width of 67 to 83% of the diameter), off centre, for a thick chip at
+  entry and a thin one at exit ([Sandvik Coromant, Cutter path and chip
+  formation in milling](https://www.sandvik.coromant.com/en-us/knowledge/milling/cutter-path-and-chip-formation),
+  "Cutter position"). `engagement_band=(0.67, 0.83)` states that rule.
+
 The Rust planner refuses exhausted motion IDs before emitting another move or
 changing its position; IDs never wrap to zero during facing.
 

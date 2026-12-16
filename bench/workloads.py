@@ -1045,6 +1045,14 @@ WORKLOADS = (
     ),
     Workload("facing", "mill", "Face a 40 x 24 block 2 mm", {"face": ("Facing", 24)}, _facing, _solid("facing")),
     Workload(
+        "facing-engagement-band",
+        "mill",
+        "The same facing with every row's width of cut held to 60..80% of the cutter diameter",
+        {"face": ("Facing", 24)},
+        _dense(_facing, engagement_band=(0.6, 0.8)),
+        _solid("facing"),
+    ),
+    Workload(
         "facing-axis-x",
         "mill",
         "Face a 24 x 40 block along X",

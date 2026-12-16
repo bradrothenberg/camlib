@@ -72,6 +72,22 @@ pub struct FacingOperation {
     /// Containment and avoid areas (clamps, fixtures, features to leave alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::limits::Limits>,
+    /// The band every row's width of cut must lie in (#24), as fractions
+    /// (low, high) of the floor-cutting diameter. The rows are then laid
+    /// out for it: the fewest rows that each cut one equal width of the
+    /// stock, at most `stepover_mm` and the band's top, the first row
+    /// entering the stock at that width instead of at the diameter less
+    /// the edge overlap. A layout whose width is below the band is refused. The band is the
+    /// caller's. A maker's rule for a face mill: "The cutter diameter, DC,
+    /// should be 20-50% larger than the width of cut, ae" (a width of 67 to
+    /// 83% of the diameter), off centre for a thick chip at entry and a
+    /// thin one at exit (Sandvik Coromant, Cutter path and chip formation
+    /// in milling, "Cutter position":
+    /// sandvik.coromant.com/en-us/knowledge/milling/cutter-path-and-chip-formation).
+    /// None: rows `stepover_mm` apart from the first at the diameter less
+    /// the overlap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engagement_band: Option<[f64; 2]>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct FacingReport {
@@ -109,6 +125,13 @@ pub struct FacingReport {
     /// Facing round limits that reach the passes (#422): what was planned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub around_limits: Option<AroundLimitsReport>,
+    /// With `engagement_band`: the width of stock every row cuts, in mm and
+    /// as a fraction of the floor-cutting diameter. `row_pitch_mm` is then
+    /// that width; the last row alone steps the edge overlap further.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_engagement_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_engagement_fraction: Option<f64>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -539,7 +562,51 @@ impl FacingPlan {
         };
         let first_row = across_low + floor_r - overlap - guard;
         let last_row = across_high - floor_r + overlap + guard;
-        let (first_row, last_row, rows, pitch) = if first_row >= last_row {
+        let mut engagement = None;
+        let (first_row, last_row, rows, pitch) = if let Some([band_low, band_high]) =
+            op.engagement_band
+        {
+            let diameter = 2. * floor_r;
+            if !(band_low > 0. && band_low <= band_high && band_high <= 1.) {
+                return Err(format!(
+                    "facing {}: engagement_band ({band_low}, {band_high}) must be fractions of the cutter diameter with 0 < low <= high <= 1",
+                    op.id
+                ));
+            }
+            if angle.is_some() {
+                return Err(format!(
+                    "facing {}: engagement_band needs rows along X or Y: rows at a pass angle cross the stock's corners at every width from nothing up; leave one of them out",
+                    op.id
+                ));
+            }
+            // Every row cuts the same width of the stock: row k's cutter
+            // reaches `across_low + k * width`, and the last row, placed as
+            // every facing's last row, runs the edge overlap past the far
+            // edge (its step from the row before is `width + overlap`,
+            // which the cutter must still span).
+            let width_of_stock = across_high - across_low;
+            let widest = op
+                .stepover_mm
+                .min(band_high * diameter)
+                .min(diameter - overlap - 2. * guard);
+            let rows = ((width_of_stock / widest) - 1e-9).ceil().max(1.) as usize;
+            let width = width_of_stock / rows as f64;
+            if width < band_low * diameter * (1. - 1e-9) {
+                return Err(format!(
+                    "facing {}: no row layout keeps every row's width of cut within the engagement band {band_low}..{band_high} of the {diameter} mm cutter ({:.3}..{:.3} mm): the {width_of_stock:.3} mm of stock takes {rows} equal row(s) of at most {widest:.3} mm (stepover_mm {}, edge_overlap_mm {overlap}), each cutting {width:.3} mm; widen the band, change stepover_mm, or face with a cutter of another diameter",
+                    op.id,
+                    band_low * diameter,
+                    band_high * diameter,
+                    op.stepover_mm
+                ));
+            }
+            engagement = Some(width);
+            if rows == 1 {
+                (last_row, last_row, 1, 0.)
+            } else {
+                (across_low + width - floor_r, last_row, rows, width)
+            }
+        } else if first_row >= last_row {
             let midpoint = (across_low + across_high) / 2.;
             (midpoint, midpoint, 1, 0.)
         } else {
@@ -617,6 +684,8 @@ impl FacingPlan {
             nominal_uncovered_area_mm2: 0.,
             entry_policy: "vertical entries and zigzag links outside initial stock; one-way returns at clearance",
             around_limits: None,
+            row_engagement_mm: engagement,
+            row_engagement_fraction: engagement.map(|w| w / (2. * floor_r)),
         };
         let heights = crate::heights::Heights::resolve(
             op.clearance_z_mm,
@@ -694,6 +763,12 @@ impl FacingPlan {
         }
         if op.axis == TraverseAxis::Auto || op.auto_rapid_mm_min.is_some() {
             return Err("automatic facing axis is unavailable with in-plane limits; choose an explicit axis without auto_rapid_mm_min".into());
+        }
+        if op.engagement_band.is_some() {
+            return Err(format!(
+                "facing {}: engagement_band is unavailable with limits that reach the passes: the rows are stopped at the limits and a pass follows each limit's edge at whatever width is left there; leave the band out",
+                op.id
+            ));
         }
         if op.mode == FacingMode::OneWay {
             return Err(format!(

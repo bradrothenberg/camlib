@@ -1,0 +1,34 @@
+{
+  "name": "facing-engagement-band",
+  "operations": {
+    "face": {
+      "air_cut_mm": 44.6,
+      "cut_mm": 444.603,
+      "cycle_seconds_exact_stop": 47.377,
+      "cycle_seconds_tangent": 47.377,
+      "link_mm": 37.6,
+      "moves": 20,
+      "plunges": 2,
+      "rapid_mm": 31.185,
+      "removed_mm3": 1919.99,
+      "retracts": 2
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 47.377,
+    "cycle_seconds_tangent": 47.377,
+    "material": {
+      "leftover_mm3": [
+        0.0,
+        254.01
+      ],
+      "overcut_mm3": [
+        0.0,
+        0.01
+      ]
+    },
+    "moves": 20,
+    "post_error": null,
+    "posted_blocks": 43
+  }
+}
