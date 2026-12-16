@@ -258,21 +258,17 @@ def _rest_pocket():
     return _options(module.build_rest_job())
 
 
-def _link_feed(config, feed=2000.0):
-    """The job with link_feed_mm_min on its Pocket and RestPocket operations (#645)."""
-    from camlib.operations import AdaptivePocket, Pocket
+def _pocket_links(job, link_feed=None):
+    """A pocket job whose links at depth travel clear of stock (#645): a pocket open through
+    the stock ("open_slot"), or a closed pocket and its rest pocket ("closed_then_rest"),
+    plain or with link_feed_mm_min. The jobs are the independent regression's."""
 
-    def with_feed(op):
-        # A compiled job's operations are dicts (RestPocket is kind "pocket" with a rest tolerance).
-        if isinstance(op, dict):
-            return dict(op, link_feed_mm_min=feed) if op.get("kind") == "pocket" else op
-        if isinstance(op, Pocket) and not isinstance(op, AdaptivePocket):
-            return replace(op, link_feed_mm_min=feed)
-        return op
+    def build():
+        import test_pocket_link_feed as source
 
-    operations = tuple(with_feed(op) for op in config["operations"])
-    assert operations != tuple(config["operations"]), "no pocket to give a link feed"
-    return dict(config, operations=operations)
+        return source.config(getattr(source, job), link_feed)
+
+    return build
 
 
 def _rest_target():
@@ -1063,20 +1059,32 @@ WORKLOADS = (
         _rest_target,
     ),
     Workload(
-        "pocket-link-feed",
+        "pocket-open",
         "mill",
-        "The same pocket with links proven clear of stock at a declared link feed",
-        {"clear-pocket": ("Pocket", 25)},
-        lambda: _link_feed(_pocket()),
-        _pocket_target,
+        "Pocket open through both ends of the stock: its passes link past the stock",
+        {"open": ("Pocket", 25)},
+        _pocket_links("open_slot"),
     ),
     Workload(
-        "rest-pocket-link-feed",
+        "pocket-open-link-feed",
         "mill",
-        "The same rest pocket job with links proven clear of stock at a declared link feed",
-        {"face": ("Facing", 24), "pocket": ("Pocket", 25), "rest": ("RestPocket", 25)},
-        lambda: _link_feed(_rest_pocket()),
-        _rest_target,
+        "The same open pocket with links proven clear of stock at 3000 mm/min",
+        {"open": ("Pocket", 25)},
+        _pocket_links("open_slot", 3000),
+    ),
+    Workload(
+        "rest-pocket-walls",
+        "mill",
+        "Closed 6 mm pocket, then a 2 mm rest pocket travelling along the cleared walls",
+        {"rough": ("Pocket", 25), "rest": ("RestPocket", 25)},
+        _pocket_links("closed_then_rest"),
+    ),
+    Workload(
+        "rest-pocket-walls-link-feed",
+        "mill",
+        "The same pocket and rest pocket with links proven clear of stock at 3000 mm/min",
+        {"rough": ("Pocket", 25), "rest": ("RestPocket", 25)},
+        _pocket_links("closed_then_rest", 3000),
     ),
     Workload(
         "adaptive-pocket",

@@ -51,18 +51,22 @@ def open_slot(big, small, extra):
     return (camlib.Pocket("open", big, region, 10, 6, 2, 2.5, 20, tool_number=1, length_register=1, **CUT, **extra),)
 
 
-def run(job, link_feed):
+def config(job, link_feed):
+    """The job as a Simulation configuration (also the benchmark's pocket link workloads)."""
     big, small = tools()
     ops = job(big, small, {} if link_feed is None else dict(link_feed_mm_min=link_feed))
-    links, moves, statuses, reports = [], [], [], {}
-    with Simulation(
+    return dict(
         stock=camlib.StockSpec((0, 0, 0), (40, 40, 10), 0.2),
         tools=tuple(t for t in (big, small) if any(op.tool is t for op in ops)),
         operations=ops,
         revision="1",
         initial_position_mm=(0, 0, 20),
-        verification=StreamChecks(stock_contact=StockContactOptions()),
-    ) as sim:
+    )
+
+
+def run(job, link_feed):
+    links, moves, statuses, reports = [], [], [], {}
+    with Simulation(**config(job, link_feed), verification=StreamChecks(stock_contact=StockContactOptions())) as sim:
         for u in sim.run_operations():
             if isinstance(u, Update):
                 m = u.motion
