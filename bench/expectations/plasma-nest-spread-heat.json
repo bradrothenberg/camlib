@@ -1,0 +1,25 @@
+{
+  "name": "plasma-nest-spread-heat",
+  "operations": {
+    "plasma": {
+      "air_cut_mm": 0.0,
+      "cut_mm": 1478.251,
+      "cycle_seconds_exact_stop": 59.417,
+      "cycle_seconds_tangent": 55.496,
+      "link_mm": 0.0,
+      "moves": 208,
+      "plunges": 16,
+      "rapid_mm": 1162.685,
+      "removed_mm3": 8742.0,
+      "retracts": 16
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 59.417,
+    "cycle_seconds_tangent": 55.496,
+    "material": null,
+    "moves": 208,
+    "post_error": null,
+    "posted_blocks": 307
+  }
+}

@@ -758,6 +758,24 @@ def _plasma():
     return _options(t.job())
 
 
+def _plasma_nest(part_order):
+    """Eight plates on one sheet, listed in an order that crosses it again and again (#48): cut in that order,
+    nearest part next, or with the heat spread."""
+
+    def build():
+        import test_thermal_nest_order as t
+
+        return _options(t.nest_job(part_order() if callable(part_order) else part_order))
+
+    return build
+
+
+def _spread_heat():
+    import camlib
+
+    return camlib.SpreadHeat(min_distance_mm=80)
+
+
 def _plasma_common_line():
     import test_thermal_common_line as t
 
@@ -1443,6 +1461,27 @@ WORKLOADS = (
         "Plasma-cut a plate with holes and a nested washer",
         {"plasma": ("ThermalCut", 48)},
         _plasma,
+    ),
+    Workload(
+        "plasma-nest-given",
+        "thermal",
+        "Eight nested plates cut in the order listed, which crosses the sheet again and again",
+        {"plasma": ("ThermalCut", 48)},
+        _plasma_nest("given"),
+    ),
+    Workload(
+        "plasma-nest-nearest",
+        "thermal",
+        "The same nest, the nearest part next (the default order)",
+        {"plasma": ("ThermalCut", 48)},
+        _plasma_nest("nearest"),
+    ),
+    Workload(
+        "plasma-nest-spread-heat",
+        "thermal",
+        "The same nest with the heat spread: the nearest part at least 80 mm from the last",
+        {"plasma": ("ThermalCut", 48)},
+        _plasma_nest(_spread_heat),
     ),
     Workload(
         "plasma-common-line",

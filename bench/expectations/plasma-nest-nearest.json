@@ -1,0 +1,25 @@
+{
+  "name": "plasma-nest-nearest",
+  "operations": {
+    "plasma": {
+      "air_cut_mm": 0.0,
+      "cut_mm": 1478.251,
+      "cycle_seconds_exact_stop": 56.482,
+      "cycle_seconds_tangent": 52.56,
+      "link_mm": 0.0,
+      "moves": 208,
+      "plunges": 16,
+      "rapid_mm": 872.053,
+      "removed_mm3": 8742.0,
+      "retracts": 16
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 56.482,
+    "cycle_seconds_tangent": 52.56,
+    "material": null,
+    "moves": 208,
+    "post_error": null,
+    "posted_blocks": 307
+  }
+}
