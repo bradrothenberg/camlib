@@ -4279,11 +4279,16 @@ const MIN_STROKES_TO_JOIN: usize = 64;
 pub(crate) type FlatLevel = (Vec<Vec<Stroke>>, f64, Vec<LevelGap>, bool);
 
 /// A closed outline with its runs of short strokes replaced by fewer
-/// straight ones (#46), every point of either within `error` of the other.
-/// An arc whose sagitta is at most a quarter of the error becomes its chord;
-/// each run of straight strokes between the arcs that remain is then thinned
-/// (Douglas-Peucker, its ends kept) within three quarters of it. Larger arcs
-/// are kept as they are: a prismatic corner stays one arc.
+/// strokes (#46, #23), every point of either within `error` of the other.
+/// An arc whose sagitta is at most a quarter of the error becomes its chord.
+/// Each run of straight strokes between the arcs that remain is then taken
+/// in arcs where four or more of its vertices lie on one within three
+/// quarters of the error both ways (`finishing::arc_band`: the circle
+/// through a stretch's first, middle and last vertex, a steady turn, each
+/// chord's sagitta counted), the longest stretch first found from each
+/// vertex; what is left straight is thinned (Douglas-Peucker, its ends
+/// kept) within the same three quarters. Larger arcs are kept as they are:
+/// a prismatic corner stays one arc.
 fn joined(b: &crate::planar::Boundary, error: f64) -> crate::planar::Boundary {
     let n = b.vertices.len();
     if n < 4 || error <= 0. {
@@ -4299,6 +4304,88 @@ fn joined(b: &crate::planar::Boundary, error: f64) -> crate::planar::Boundary {
                 v[i][2] = 0.;
             }
         }
+    }
+    // Arcs through the straight runs. A fitted arc is marked by its bulge
+    // on its first vertex, with the vertices it passes over dropped; the
+    // vertices of the arcs the outline had are left alone.
+    let had_arc: Vec<bool> = v.iter().map(|p| p[2] != 0.).collect();
+    let start = (0..n).find(|&i| had_arc[i]).unwrap_or(0);
+    let mut dropped = vec![false; n];
+    let mut fitted = vec![false; n];
+    let mut i = start;
+    while i < start + n {
+        if had_arc[i % n] {
+            i += 1;
+            continue;
+        }
+        // The straight strokes from vertex i: up to the next arc's start, or
+        // once round an outline that has none (never past where it began).
+        let mut end = i;
+        while end < start + n && !had_arc[end % n] {
+            end += 1;
+        }
+        let run: Vec<[f64; 2]> = (i..=end).map(|k| [v[k % n][0], v[k % n][1]]).collect();
+        let fits = |count: usize| crate::finishing::arc_band(&run[..count], 0.75 * error);
+        // The longest stretch from here that one arc takes: doubled while it
+        // fits, then narrowed between the last that did and the first that
+        // did not.
+        let (mut best, mut count) = (None, 4usize);
+        while count <= run.len() {
+            match fits(count) {
+                Some(arc) => best = Some((count, arc)),
+                None => break,
+            }
+            if count == run.len() {
+                break;
+            }
+            count = (2 * count).min(run.len());
+        }
+        if let Some((taken, _)) = best {
+            let (mut low, mut high) = (taken, count.min(run.len()));
+            while high - low > 1 {
+                let middle = (low + high) / 2;
+                match fits(middle) {
+                    Some(arc) => {
+                        best = Some((middle, arc));
+                        low = middle;
+                    }
+                    None => high = middle,
+                }
+            }
+        }
+        // A stretch a straight stroke takes within the same error is left to
+        // the thinning below: an arc is for what a line cannot follow.
+        let best = best.filter(|(_, (centre, sweep, _))| {
+            let radius = (run[0][0] - centre[0]).hypot(run[0][1] - centre[1]);
+            radius * (1. - (sweep / 2.).cos()) > 0.75 * error
+        });
+        match best {
+            Some((taken, (_, sweep, _))) => {
+                // bulge = tan(sweep / 4), counter-clockwise positive.
+                v[i % n][2] = (sweep / 4.).tan();
+                fitted[i % n] = true;
+                for k in i + 1..i + taken - 1 {
+                    dropped[k % n] = true;
+                }
+                i += taken - 1;
+            }
+            None => i += 1,
+        }
+    }
+    if fitted.iter().any(|f| *f) {
+        let kept: Vec<[f64; 3]> = (0..n).filter(|&k| !dropped[k]).map(|k| v[k]).collect();
+        // What is left straight between the arcs is thinned below.
+        return thinned(kept, error);
+    }
+    thinned(v, error)
+}
+
+/// `joined`'s last step: the runs of straight strokes between an outline's
+/// arcs thinned within three quarters of `error`, their ends kept.
+fn thinned(v: Vec<[f64; 3]>, error: f64) -> crate::planar::Boundary {
+    let n = v.len();
+    if n < 4 {
+        return crate::planar::Boundary { vertices: v };
     }
     let Some(first) = (0..n).find(|&i| v[i][2] != 0.) else {
         return simplified(&crate::planar::Boundary { vertices: v }, 0.75 * error);
@@ -4527,42 +4614,129 @@ mod joined_tests {
         Boundary { vertices }
     }
 
+    /// Points along an outline: its vertices, and eight more along every
+    /// stroke (on the arc, for a stroke with a bulge).
+    fn along(b: &Boundary) -> Vec<[f64; 2]> {
+        let v = &b.vertices;
+        let mut points = vec![];
+        for i in 0..v.len() {
+            let (p, q) = (v[i], v[(i + 1) % v.len()]);
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let chord = dx.hypot(dy);
+            for k in 0..8 {
+                let t = k as f64 / 8.;
+                if p[2] == 0. {
+                    points.push([p[0] + t * dx, p[1] + t * dy]);
+                    continue;
+                }
+                // bulge = tan(sweep / 4): the centre is on the chord's
+                // bisector, to the left for a counter-clockwise arc.
+                let sweep = 4. * p[2].atan();
+                let radius = chord / (2. * (sweep / 2.).sin().abs());
+                let to_centre = (radius * radius - chord * chord / 4.).max(0.).sqrt()
+                    * if sweep.abs() > std::f64::consts::PI {
+                        -1.
+                    } else {
+                        1.
+                    }
+                    * sweep.signum();
+                let centre = [
+                    (p[0] + q[0]) / 2. - dy / chord * to_centre,
+                    (p[1] + q[1]) / 2. + dx / chord * to_centre,
+                ];
+                let from = (p[1] - centre[1]).atan2(p[0] - centre[0]);
+                let angle = from + t * sweep;
+                points.push([
+                    centre[0] + radius * angle.cos(),
+                    centre[1] + radius * angle.sin(),
+                ]);
+            }
+        }
+        points
+    }
+
     #[test]
-    fn a_faceted_circle_is_joined_into_the_chords_its_error_allows() {
+    fn a_faceted_circle_is_joined_into_a_few_arcs() {
         let (r, error) = (35., 0.005);
         let exact = faceted(r, 1000, 0.001);
         let joined = joined(&exact, error);
-        // No arcs left (each was flatter than a quarter of the error), and
-        // at least pi / acos(1 - e / r) chords with e the three quarters left
-        // for the lines (215), at most a few times that. The exact outline
-        // has 2,000 strokes.
-        assert!(joined.vertices.iter().all(|v| v[2] == 0.));
+        // An arc takes up to half a turn: the 2,000 strokes become a
+        // handful of arcs (#23), every stroke of the result one of them.
         assert!(
-            (100..=600).contains(&joined.vertices.len()),
+            (2..=8).contains(&joined.vertices.len()),
             "{}",
             joined.vertices.len()
         );
+        let fitted = joined.vertices.iter().filter(|v| v[2] > 0.).count();
+        assert!(
+            fitted >= 2 && fitted + 1 >= joined.vertices.len(),
+            "{:?}",
+            joined.vertices
+        );
         // Every vertex kept is one of the outline's, and each outline is
-        // within the error of the other.
+        // within the error of the other: the arcs' points of the faceted
+        // outline's chords, and its vertices of the circle the arcs lie on.
         for v in &joined.vertices {
             assert!(exact.vertices.iter().any(|w| w[0] == v[0] && w[1] == v[1]));
         }
-        for v in &exact.vertices {
-            assert!(to_outline([v[0], v[1]], &joined) <= error);
+        let arcs = along(&joined);
+        for p in &arcs {
+            assert!(to_outline(*p, &exact) <= error, "{p:?}");
+            assert!((p[0].hypot(p[1]) - r).abs() <= error);
         }
-        for i in 0..joined.vertices.len() {
-            let (a, b) = (
-                joined.vertices[i],
-                joined.vertices[(i + 1) % joined.vertices.len()],
-            );
-            for k in 0..=8 {
-                let t = k as f64 / 8.;
-                let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-                assert!(to_outline(p, &exact) <= error);
-            }
+        for v in &exact.vertices {
+            let nearest = arcs
+                .iter()
+                .map(|p| (p[0] - v[0]).hypot(p[1] - v[1]))
+                .fold(f64::INFINITY, f64::min);
+            // The arcs are sampled every sixteenth of a stroke at most
+            // 110 mm long: a sample within 7 mm along it, and the arc itself
+            // within the error across it.
+            assert!((v[0].hypot(v[1]) - r).abs() <= error && nearest < 8.);
         }
         // The same outline, the same result.
         assert_eq!(joined, super::joined(&exact, error));
+    }
+
+    #[test]
+    fn straight_runs_that_are_no_arc_are_thinned_as_lines() {
+        // A slot's outline: two long straight sides in 200 collinear pieces
+        // each, its ends half circles drawn as 60 chords. The sides become
+        // one stroke each; the ends, arcs.
+        let mut vertices = vec![];
+        for k in 0..200 {
+            vertices.push([40. * k as f64 / 200., -5., 0.]);
+        }
+        for k in 0..60 {
+            let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * k as f64 / 60.;
+            vertices.push([40. + 5. * a.cos(), 5. * a.sin(), 0.]);
+        }
+        for k in 0..200 {
+            vertices.push([40. - 40. * k as f64 / 200., 5., 0.]);
+        }
+        for k in 0..60 {
+            let a = std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * k as f64 / 60.;
+            vertices.push([5. * a.cos(), 5. * a.sin(), 0.]);
+        }
+        let exact = Boundary { vertices };
+        let joined = joined(&exact, 0.01);
+        assert!(joined.vertices.len() <= 12, "{:?}", joined.vertices);
+        let straight = joined.vertices.iter().filter(|v| v[2] == 0.).count();
+        assert!((2..=8).contains(&straight), "{:?}", joined.vertices);
+        // Each long side is one stroke: nothing is kept along it between
+        // its ends.
+        for y in [-5., 5.] {
+            let on: Vec<f64> = joined
+                .vertices
+                .iter()
+                .filter(|v| v[1] == y && v[0] > 0.5 && v[0] < 39.5)
+                .map(|v| v[0])
+                .collect();
+            assert!(on.is_empty(), "{on:?}");
+        }
+        for p in along(&joined) {
+            assert!(to_outline(p, &exact) <= 0.01, "{p:?}");
+        }
     }
 
     #[test]

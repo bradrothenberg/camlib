@@ -6,7 +6,8 @@
 Each level's loop came out as a short line and a tiny arc per facet of the cone's shadow, in each of the corner's 25
 bands: about 2,100 moves a loop on a 0.005 mm mesh, 54,422 for the 26 loops, and each band's shadow was joined from
 every facet above it. A level whose strokes can be at least halved is now grown by half the contour error and its
-runs of short strokes joined within the other half, and the shadows are built on one another.
+runs of short strokes joined within the other half, into arcs where they lie on one (#23), and the shadows are built
+on one another.
 
 The cut is checked against the cone itself: at every cutting point no height of the cutter (its flat, its corner,
 its side) is inside the cone, and on every level pass the cutter is on the cone within the contour error and the
@@ -43,6 +44,23 @@ def clearance(point):
     )
 
 
+def along(curve):
+    """Points of a move's path: its ends and its middle, and 33 round an arc."""
+    a, b = curve["start"], curve["end"]
+    if curve["kind"] != "arc":
+        return [a, b, [(p + q) / 2 for p, q in zip(a, b)]]
+    centre, sweep = curve["center"], curve["sweep_rad"]
+    radius, start = math.hypot(a[0] - centre[0], a[1] - centre[1]), math.atan2(a[1] - centre[1], a[0] - centre[0])
+    return [
+        [
+            centre[0] + radius * math.cos(start + sweep * k / 32),
+            centre[1] + radius * math.sin(start + sweep * k / 32),
+            a[2],
+        ]
+        for k in range(33)
+    ]
+
+
 def run(config):
     moves, report = [], None
     with warnings.catch_warnings():
@@ -68,11 +86,16 @@ class BullNoseConeTest(unittest.TestCase):
         self.assertEqual((report["levels"], report["levels_completed"]), (cone.LEVELS, cone.LEVELS))
         # Every level here is a faceted circle: all are joined, and say so.
         self.assertEqual(report["joined_levels"], cone.LEVELS)
-        cuts = [m for m in self.moves if m["kind"] == "cut"]
-        # A circle of radius r within 0.005 mm of its chords needs about pi / acos(1 - 0.005 / r) of them: 222 at
-        # r 35 (the lowest level), 120 at r 10. Measured: 6,776 moves in all, against 54,422 on a 0.005 mm mesh.
-        self.assertLess(len(self.moves), 26 * 400)
-        self.assertGreater(len(cuts), 26 * 60)
+        # A level round the cone is a circle: arcs (#23), where the exact loop had a short line and a tiny arc for
+        # every facet in each of the corner's 25 bands (54,422 moves on a 0.005 mm mesh, 182 as arcs there). On this
+        # 0.02 mm mesh the facets stand further off their circle than the error an arc may take, so an arc spans a
+        # few facets: 6,776 moves joined into lines, 692 as arcs.
+        level = [m for m in self.moves if m["kind"] == "cut" and m["curve"]["start"][2] == m["curve"]["end"][2]]
+        arcs = [m for m in level if m["curve"]["kind"] == "arc"]
+        self.assertGreaterEqual(len(arcs), 2 * cone.LEVELS)
+        self.assertLessEqual(len(level), 40 * cone.LEVELS)
+        self.assertGreaterEqual(len(arcs), 0.9 * len(level))
+        self.assertLess(len(self.moves), 50 * cone.LEVELS)
 
     def test_the_cutter_is_on_the_cone_and_never_in_it(self):
         levels = {}
@@ -80,7 +103,7 @@ class BullNoseConeTest(unittest.TestCase):
             if move["kind"] != "cut":
                 continue
             a, b = move["curve"]["start"], move["curve"]["end"]
-            for point in (a, b, [(p + q) / 2 for p, q in zip(a, b)]):
+            for point in along(move["curve"]):
                 gap = clearance(point)
                 # Never inside: the mesh's own error is the only slack (the cone's facets lie inside it).
                 self.assertGreaterEqual(gap, -1e-3, (move, gap))

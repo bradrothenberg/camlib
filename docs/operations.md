@@ -2868,9 +2868,14 @@ tiny arc for each, in every band, thousands of strokes a loop. Where joining
 them at least halves a level's strokes, the level is grown by half of
 `contour_error_mm` and its runs of short strokes are joined within the other
 half (#46): the tool is never closer to the part than on the exact loops, and
-at most the contour error farther. Arcs that are not tiny (a prismatic
-corner's) stay arcs, and a level of few strokes is cut on its exact loops,
-unmoved. The report's `joined_levels` counts the levels joined.
+at most the contour error farther. A stretch of four or more of their
+vertices that lies on one arc within that half, both ways, is cut as that arc
+(#23), up to half a turn; what no arc takes is cut in straight strokes. How
+far an arc reaches depends on the mesh: where the facets stand further off
+the wall's own circle than the error an arc may take, an arc spans a few
+facets. Arcs that are not tiny (a prismatic corner's) stay arcs, and a level
+of few strokes is cut on its exact loops, unmoved. The report's
+`joined_levels` counts the levels joined.
 
 Direction: `cutting_sense` is `"climb"` (the default) or `"conventional"`
 milling with a clockwise spindle, round bosses and inside cavities alike. It

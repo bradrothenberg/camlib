@@ -3622,7 +3622,7 @@ impl ParallelPlan {
 /// Two-way distance bound between the line run and arc. Each source chord
 /// differs from the chord of its radially projected ends by at most the
 /// larger endpoint shift. The intervening minor arc adds its sagitta.
-fn arc_band(xy: &[[f64; 2]], limit: f64) -> Option<([f64; 2], f64, f64)> {
+pub(crate) fn arc_band(xy: &[[f64; 2]], limit: f64) -> Option<([f64; 2], f64, f64)> {
     let (center, sweep) = crate::flat::fit_circle_run(xy, limit, metallic::hypot, metallic::atan2)?;
     if !(1e-8..=std::f64::consts::PI).contains(&sweep.abs()) {
         return None;
