@@ -1056,7 +1056,15 @@ cleared. Further options:
   stepdowns, a frustum with walls 69 and 76 degrees from the floor): the
   greatest stair on the slopes goes from 2.13 mm to 0.63 mm with
   `stepup_mm=0.5`, for 18% more cycle time with adaptive clearing
-  (`roughing-adaptive` against `roughing-adaptive-step-up`).
+  (`roughing-adaptive` against `roughing-adaptive-step-up`). The stair is
+  the step-up's whatever the stepdown, so the layers themselves can be deep
+  where the cutter and the cut allow it: the same part as one 8 mm adaptive
+  layer with the same step-ups keeps the 0.63 mm stair in half the cycle
+  time of the 2 mm layers without them (909 s against 1821 s,
+  `roughing-adaptive-deep-step-up` against `roughing-adaptive`), with less
+  planning time (4.2 s against 7.6 s). Whether a cutter takes its whole
+  depth at the adaptive width is the tool's cutting data, which is the
+  caller's.
 
 Total roughing depth may exceed the flute length: each deeper layer is
 prepared for its actual increment below the preceding layer, with a reserve

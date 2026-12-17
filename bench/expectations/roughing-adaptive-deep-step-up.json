@@ -1,0 +1,49 @@
+{
+  "name": "roughing-adaptive-deep-step-up",
+  "operations": {
+    "rough": {
+      "air_cut_mm": 3160.093,
+      "cut_mm": 6472.095,
+      "cycle_seconds_exact_stop": 909.429,
+      "cycle_seconds_tangent": 907.477,
+      "engagement": {
+        "cut_mm": 4985.623,
+        "entry_feed_mean_deg": 38.07,
+        "entry_feed_mm": 19.479,
+        "limit_deg": 41.41,
+        "link_mm": 410.755,
+        "link_none_share": 0.7565,
+        "max_deg": 41.0,
+        "mean_deg": 31.37,
+        "none_share": 0.0336,
+        "over_share": 0.0,
+        "under_10_20_share": 0.1417,
+        "under_20_share": 0.11,
+        "within_10_share": 0.7148
+      },
+      "link_mm": 410.755,
+      "moves": 3342,
+      "plunges": 88,
+      "rapid_mm": 685.225,
+      "removed_mm3": 5891.316,
+      "retracts": 176
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 909.429,
+    "cycle_seconds_tangent": 907.477,
+    "material": {
+      "leftover_mm3": [
+        903.349,
+        1380.116
+      ],
+      "overcut_mm3": [
+        0.0,
+        138.295
+      ]
+    },
+    "moves": 3342,
+    "post_error": null,
+    "posted_blocks": 3365
+  }
+}

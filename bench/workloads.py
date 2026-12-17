@@ -333,12 +333,14 @@ def _roughing(**kind):
     return lambda: _options(_support("roughing").roughing_job(**kind))
 
 
-def _roughing_step_up(**kind):
-    """The roughing job with step-up layers 0.5 mm apart in each 2 mm stepdown (#27)."""
+def _roughing_step_up(stepdown_mm=None, **kind):
+    """The roughing job with step-up layers 0.5 mm apart in each stepdown (#27): its own 2 mm stepdowns, or one
+    deeper layer (``stepdown_mm``)."""
 
     def build():
         config = _roughing(**kind)()
-        config["operations"] = tuple(replace(op, stepup_mm=0.5) for op in config["operations"])
+        deeper = {} if stepdown_mm is None else {"stepdown_mm": stepdown_mm}
+        config["operations"] = tuple(replace(op, stepup_mm=0.5, **deeper) for op in config["operations"])
         return config
 
     return build
@@ -1308,6 +1310,14 @@ WORKLOADS = (
         "The same adaptive roughing with step-up layers 0.5 mm apart: the stair on the frustum a quarter as high",
         {"rough": ("Roughing", 27)},
         _roughing_step_up(adaptive=True),
+        _roughing_target,
+    ),
+    Workload(
+        "roughing-adaptive-deep-step-up",
+        "mill",
+        "The same adaptive roughing as one 8 mm layer with step-up layers 0.5 mm apart: the stair a quarter as high in half the time",
+        {"rough": ("Roughing", 27)},
+        _roughing_step_up(8, adaptive=True),
         _roughing_target,
     ),
     Workload(
