@@ -103,6 +103,10 @@ def _dialect():
         x_diameter=True,
         tool_change="lathe_t",
         thread_lead_word="F",
+        # A tapered thread's F is the lead of the long axis: "F_: Lead of the
+        # long axis (always radius programming)", B-64604EN-1/01, 3.2, Fig.
+        # 3.2 (b), p. 24.
+        thread_taper_lead="long_axis",
         # Tool-nose radius compensation (TurnFinish compensation="wear"):
         # G41/G42 in the block of the entry move, G40 in the retract's; the
         # T offset holds the nose radius (its wear) and tip direction.

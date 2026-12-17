@@ -1,0 +1,70 @@
+{
+  "name": "lathe-thread-taper",
+  "operations": {
+    "face": {
+      "air_cut_mm": 4.0,
+      "cut_mm": 49.6,
+      "cycle_seconds_exact_stop": 20.759,
+      "cycle_seconds_tangent": 20.759,
+      "link_mm": 0.0,
+      "moves": 8,
+      "plunges": 0,
+      "rapid_mm": 52.8,
+      "removed_mm3": 2513.274,
+      "retracts": 2
+    },
+    "finish": {
+      "air_cut_mm": 15.2,
+      "cut_mm": 60.144,
+      "cycle_seconds_exact_stop": 31.577,
+      "cycle_seconds_tangent": 31.565,
+      "link_mm": 0.0,
+      "moves": 14,
+      "plunges": 1,
+      "rapid_mm": 107.8,
+      "removed_mm3": 1878.219,
+      "retracts": 1
+    },
+    "rough": {
+      "air_cut_mm": 4.243,
+      "cut_mm": 228.947,
+      "cycle_seconds_exact_stop": 58.803,
+      "cycle_seconds_tangent": 58.803,
+      "link_mm": 0.0,
+      "moves": 26,
+      "plunges": 0,
+      "rapid_mm": 259.905,
+      "removed_mm3": 33227.163,
+      "retracts": 13
+    },
+    "thread": {
+      "air_cut_mm": 18.135,
+      "cut_mm": 126.947,
+      "cycle_seconds_exact_stop": 11.391,
+      "cycle_seconds_tangent": 11.391,
+      "link_mm": 0.0,
+      "moves": 31,
+      "plunges": 0,
+      "rapid_mm": 273.878,
+      "removed_mm3": 0.0,
+      "retracts": 7
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 122.53,
+    "cycle_seconds_tangent": 122.518,
+    "material": {
+      "leftover_mm3": [
+        0.944,
+        194.206
+      ],
+      "overcut_mm3": [
+        0.0,
+        0.0
+      ]
+    },
+    "moves": 79,
+    "post_error": null,
+    "posted_blocks": 111
+  }
+}

@@ -1725,7 +1725,9 @@ impl DefaultPost {
             // A control may read the lead finer than its axis words
             // (`Machine::thread_lead_decimals`: FANUC's G32 F to 6 inch
             // decimals at IS-B).
-            let lead = feed / rpm;
+            // A tapered move's lead is written as the control reads it
+            // (#54): along the move, or along its long axis.
+            let lead = feed / rpm * super::machine::thread_lead_ratio(&d, c.start(), c.end())?;
             let m = &self.machine;
             let decimals = m.thread_lead_decimals.unwrap_or(m.decimals);
             let word = self.words_at(&[&d.thread_lead_word], &[lead], true, decimals)?;

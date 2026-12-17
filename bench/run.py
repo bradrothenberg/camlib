@@ -66,8 +66,11 @@ def _machine(family, program):
         for i, t in enumerate(program.tools, 1)
     )
     if family == "lathe":
-        # LinuxCNC lathe: radius-mode X, spindle-synchronized threading.
-        dialect = GCodeDialect(dwell_max_s=1e5).with_commands(lathe_radius_mode="G8", thread_synchronized="G33")
+        # LinuxCNC lathe: radius-mode X, spindle-synchronized threading (G33, its lead word K along the
+        # move: "K follows the drive line described by X- Y- Z-", LinuxCNC G-code reference, G33).
+        dialect = GCodeDialect(dwell_max_s=1e5, thread_taper_lead="path").with_commands(
+            lathe_radius_mode="G8", thread_synchronized="G33"
+        )
         planes = ("xz",)
     elif family == "thermal":
         dialect = GCodeDialect(beam_s_max=1, height_control_word="P2", dwell_max_s=1e5).with_commands(

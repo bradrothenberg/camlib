@@ -44,6 +44,7 @@ nc = job.post_nc("lathe", machine=machine, post=c.CentroidLathePost,
 | Tool point | Each tool's imaginary tip (`TurningSetup(controlled_point="tip")`, the default) | Offsets touched off on a diameter and a face (the manual's tool offset procedure); `"nose_center"` if the offsets are of the nose center |
 | Rapids | `G0` along X or Z only | G0 runs each axis at its own rate; a rapid moving both is refused |
 | Threading | `G32 X Z F<lead>` | Spindle encoder |
+| Tapered threads | Not posted until the lead's reading is declared: `thread_taper_lead` (`"path"` or `"long_axis"`, see [posts](posts.md)) | The manual's G32 says "X and Z indicate the endpoint of the cut and F indicates the lead" and shows a straight thread only (T-Series Operator's Manual, G32 - Constant Lead Thread Cutting, pp. 11-6 and 11-7); it does not say along what a tapered move's lead is measured. Find out from Centroid for your control and pass it to the post's dialect |
 | End | `M9`, `M5`, `M30` | M30 ends like M2 (Z home, then restart) |
 | Nose compensation | `TurnFinish(compensation="wear")`: `G42 T<oo>` (outside; `G41` inside) on its own line before the entry, `G40` after the cut | Manual 9.15: the T word names the Offset Library row whose nose radius applies (the active offset); that row's radius holds only the wear |
 

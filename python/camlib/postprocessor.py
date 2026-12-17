@@ -339,6 +339,24 @@ def _kind(rapid, kind):
     return kind if not rapid or kind == 'shift' else 'rapid'
 
 
+def thread_lead_ratio(dialect, start, end):
+    """What a threading move's lead word carries, as a share of its lead
+    along the move itself (#54): 1 along one axis; on a taper, as the
+    dialect says its control reads the word (``thread_taper_lead``)."""
+    dx, dz = abs(end[0] - start[0]), abs(end[2] - start[2])
+    if dx <= 1e-9 or dz <= 1e-9:
+        return 1.0
+    if dialect.thread_taper_lead == 'path':
+        return 1.0
+    if dialect.thread_taper_lead == 'long_axis':
+        return max(dx, dz) / math.hypot(dx, dz)
+    raise ValueError(
+        'a tapered threading move: this dialect does not declare how its control reads a tapered '
+        "thread's lead (thread_taper_lead: 'path', along the move, as LinuxCNC G33; 'long_axis', along "
+        "the axis it travels farther in, as FANUC G32); declare it from the control's manual"
+    )
+
+
 @dataclass(frozen=True)
 class GCodeDialect:
     """Declared word semantics, independent of any brand/profile name.
@@ -447,6 +465,18 @@ class GCodeDialect:
     # the first cutting beam of the program and at every change between
     # them. The decoder tracks the selected process from those codes alone.
     beam_mark: str | None = None
+    # How the control reads the lead word of a threading move that is
+    # neither along Z nor along X (a tapered thread, #54). 'path': the lead
+    # along the move itself (LinuxCNC G33: "K follows the drive line
+    # described by X- Y- Z-", linuxcnc.org/docs/html/gcode/g-code.html, G33).
+    # 'long_axis': the lead along the axis the move travels farther in
+    # (FANUC G32: "F_: Lead of the long axis", B-64604EN-1/01, 3.2, Fig. 3.2
+    # (b), p. 24; "a<=45 deg lead is LZ, a>=45 deg lead is LX", Fig. 3.2 (c),
+    # p. 25). None: not declared, and a tapered threading move is refused
+    # (camlib assumes no control's reading). Declared with the threading
+    # code itself: GCodeDialect(thread_taper_lead='path').with_commands(
+    # thread_synchronized='G33').
+    thread_taper_lead: str | None = None
     # Lathes: X words are diameters (arc center I stays a radius, as FANUC
     # and Centroid lathes read it). False: X is the radius.
     x_diameter: bool = False
@@ -558,6 +588,11 @@ class GCodeDialect:
             raise ValueError('beam_s_max must be a positive S value')
         if self.beam_effect not in ('spindle_cw', 'spindle_ccw'):
             raise ValueError("beam_effect must be 'spindle_cw' or 'spindle_ccw'")
+        if self.thread_taper_lead not in (None, 'path', 'long_axis'):
+            raise ValueError(
+                "thread_taper_lead must be None, 'path' (the lead along the move) or 'long_axis' "
+                '(the lead along the axis the move travels farther in)'
+            )
         if self.beam_mark not in (None, 'power', 'mode'):
             raise ValueError(
                 "beam_mark must be None, 'power' (the beam word at the marking power) or 'mode' "
@@ -1088,6 +1123,8 @@ class Machine:
             data['dialect'].pop('dwell_max_s')
         if data['dialect']['beam_mark'] is None:
             data['dialect'].pop('beam_mark')
+        if data['dialect']['thread_taper_lead'] is None:
+            data['dialect'].pop('thread_taper_lead')
         if not data['dialect']['arc_word_mismatch_mm']:
             data['dialect'].pop('arc_word_mismatch_mm')
         if data.get('tool_xy_offsets_mm') is None:
@@ -2329,7 +2366,9 @@ class GCodePost(PostProcessor):
             # (Machine.thread_lead_decimals: FANUC's G32 F to 6 inch
             # decimals at IS-B).
             m = self.machine
-            lead = motion.feed_mm_min / rpm
+            # A tapered move's lead is written as the control reads it
+            # (#54): along the move, or along its long axis.
+            lead = motion.feed_mm_min / rpm * thread_lead_ratio(d, c.start, c.end)
             word = self.lead_word(d.thread_lead_word, lead)
             written = float(word[len(d.thread_lead_word) :]) * (25.4 if m.output_units == 'inch' else 1)
             if abs(written - lead) > m.feed_tolerance_mm_min / rpm:
@@ -3586,12 +3625,15 @@ class GCodeDecoder(_TransactionCopy):
             raise ValueError('unused/unsupported NC words in threading move')
         end = tuple(end)
         self.position = end
+        # The feed is along the move: a tapered move's lead word is read as
+        # the control reads it (#54).
+        along = lead / thread_lead_ratio(d, start, end)
         return Motion(
             context['id'],
             context['operation'],
             self.active.tool,
             Line(start, end),
-            lead * self.units * self.rpm,
+            along * self.units * self.rpm,
             'thread',
         )
 

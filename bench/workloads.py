@@ -880,20 +880,39 @@ def _lathe_groove(*, chamfer_part=False):
     )()
 
 
-def _lathe_thread():
+def _lathe_thread(*, profile=None, **thread_options):
     import camlib
     from test_turning import cnmg, tool
 
     thread = tool("thread60", camlib.ThreadInsert(60, 3), nose_radius_mm=0.1, width_mm=16, length_mm=60)
+    values = {"z_start_mm": -20, "z_end_mm": -38, "major_radius_mm": 15, **thread_options}
     return _lathe(
+        **({} if profile is None else dict(profile=profile)),
         tools=(camlib.TurnToolSetting(cnmg(), 1, 1), camlib.TurnToolSetting(thread, 2, 2)),
         operations=(
             camlib.TurnFace("face", "cnmg", 0, feed_mm_rev=0.15, rpm=1000),
             camlib.TurnRough("rough", "cnmg", feed_mm_rev=0.25, rpm=1000),
             camlib.TurnFinish("finish", "cnmg", feed_mm_rev=0.1, rpm=1200),
-            camlib.TurnThread("thread", "thread60", -20, -38, 15, 2, 1.227, rpm=600),
+            camlib.TurnThread("thread", "thread60", pitch_mm=2, depth_mm=1.227, rpm=600, **values),
         ),
     )()
+
+
+def _lathe_thread_two_start():
+    """The M30 x 2 thread with two starts (#54): a 4 mm lead, each start's passes one pitch apart."""
+    return _lathe_thread(starts=2)
+
+
+def _lathe_thread_alternating():
+    """The M30 x 2 thread infed down both flanks in turn (#54)."""
+    return _lathe_thread(alternate_flanks=True)
+
+
+def _lathe_thread_taper():
+    """A tapered thread (#54): the shaft's larger diameter turned to a cone gaining 1 mm of radius in 16
+    (the 1 in 16 on the diameter of pipe tapers is half that), threaded along it at a 2 mm pitch."""
+    cone = ((0, 0, 0), (10, 0, 0), (10, -20, 0), (14, -20, 0), (15, -36, 0), (15, -40, 0))
+    return _lathe_thread(profile=cone, z_end_mm=-34, major_radius_mm=14, end_major_radius_mm=14 + 14 / 16)
 
 
 def _lathe_bore(*, variable_pecks=False):
@@ -1589,6 +1608,42 @@ WORKLOADS = (
             "thread": ("TurnThread", 54),
         },
         _lathe_thread,
+    ),
+    Workload(
+        "lathe-thread-two-start",
+        "lathe",
+        "Turn and single-point thread M30 x 2 with two starts (lead 4 mm)",
+        {
+            "face": ("TurnFace", 49),
+            "rough": ("TurnRough", 50),
+            "finish": ("TurnFinish", 51),
+            "thread": ("TurnThread", 54),
+        },
+        _lathe_thread_two_start,
+    ),
+    Workload(
+        "lathe-thread-alternating",
+        "lathe",
+        "Turn and single-point thread M30 x 2, infeeding down both flanks in turn",
+        {
+            "face": ("TurnFace", 49),
+            "rough": ("TurnRough", 50),
+            "finish": ("TurnFinish", 51),
+            "thread": ("TurnThread", 54),
+        },
+        _lathe_thread_alternating,
+    ),
+    Workload(
+        "lathe-thread-taper",
+        "lathe",
+        "Turn a cone and single-point thread it along the taper, pitch 2 mm",
+        {
+            "face": ("TurnFace", 49),
+            "rough": ("TurnRough", 50),
+            "finish": ("TurnFinish", 51),
+            "thread": ("TurnThread", 54),
+        },
+        _lathe_thread_taper,
     ),
     Workload(
         "lathe-bore",

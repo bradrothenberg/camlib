@@ -80,6 +80,16 @@ pub struct Dialect {
     /// the beam word) or none (marking is refused). Left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beam_mark: Option<String>,
+    /// How this control reads the lead word of a threading move that is
+    /// neither along Z nor along X (a tapered thread, #54): `'path'`, the
+    /// lead along the move itself (LinuxCNC G33: "K follows the drive line
+    /// described by X- Y- Z-"), or `'long_axis'`, the lead along the axis
+    /// the move travels farther in (FANUC G32: "F_: Lead of the long axis",
+    /// B-64604EN-1/01, 3.2, Fig. 3.2 (b), p. 24). None: the control's
+    /// reading is not declared, and a tapered threading move is refused.
+    /// Left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_taper_lead: Option<String>,
     pub x_diameter: bool,
     pub thread_lead_word: String,
     #[serde(deserialize_with = "present")]
@@ -342,6 +352,28 @@ fn work_offset_syntax(code: &str) -> bool {
         && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// The lead a control's word carries for a threading move whose lead along
+/// the move itself is `along_path` (#54), or the reverse (`written` back to
+/// the lead along the move): the two are one number unless the move is
+/// tapered, where the dialect says which the word is (`thread_taper_lead`).
+pub(crate) fn thread_lead_ratio(
+    dialect: &Dialect,
+    start: [f64; 3],
+    end: [f64; 3],
+) -> Result<f64, String> {
+    let (dx, dz) = ((end[0] - start[0]).abs(), (end[2] - start[2]).abs());
+    // Along one axis the lead is that axis's, however the control reads a
+    // taper's.
+    if dx <= 1e-9 || dz <= 1e-9 {
+        return Ok(1.);
+    }
+    match dialect.thread_taper_lead.as_deref() {
+        Some("path") => Ok(1.),
+        Some("long_axis") => Ok(dx.max(dz) / dx.hypot(dz)),
+        _ => Err("a tapered threading move: this dialect does not declare how its control reads a tapered thread's lead (thread_taper_lead: 'path', along the move, as LinuxCNC G33; 'long_axis', along the axis it travels farther in, as FANUC G32); declare it from the control's manual".into()),
+    }
+}
+
 impl Dialect {
     /// The checks of `GCodeDialect.__post_init__`.
     pub fn validate(&self) -> Result<(), String> {
@@ -448,6 +480,12 @@ impl Dialect {
         }
         if !["spindle_cw", "spindle_ccw"].contains(&self.beam_effect.as_str()) {
             return Err("beam_effect must be 'spindle_cw' or 'spindle_ccw'".into());
+        }
+        if !matches!(
+            self.thread_taper_lead.as_deref(),
+            None | Some("path") | Some("long_axis")
+        ) {
+            return Err("thread_taper_lead must be None, 'path' (the lead along the move) or 'long_axis' (the lead along the axis the move travels farther in)".into());
         }
         match self.beam_mark.as_deref() {
             None | Some("power") => {

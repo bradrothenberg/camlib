@@ -1302,7 +1302,26 @@ class TurnThread:
     axis. Posted as G33 K<lead> (LinuxCNC) or G32 F<lead> where the
     dialect declares ``thread_synchronized``. A thread whose deepest pass
     meets no stock in hand is refused; the stretches of its length it does
-    not cut are in its report's ``thread_uncut_z_mm``."""
+    not cut are in its report's ``thread_uncut_z_mm``.
+
+    ``starts`` (#54) makes a multi-start thread: its lead is ``pitch_mm``
+    times the starts, and each start's passes begin one pitch further out
+    along Z (the cut starts at the same spindle angle, so each groove is
+    one start's share of a turn round from the last). ``passes`` and
+    ``spring_passes`` are each start's.
+
+    ``alternate_flanks`` (#54) steps the passes down the two flanks in
+    turn, by ``infeed_angle_deg``, so both edges of the insert wear alike
+    (for coarse pitches); the last pass and the spring passes are on the
+    thread's center.
+
+    ``end_major_radius_mm`` (#54) makes a tapered thread: the major radius
+    at ``z_end_mm``, with ``major_radius_mm`` the major radius at
+    ``z_start_mm``. Every pass runs along the taper, ``depth_mm`` below it;
+    ``pitch_mm`` stays along the axis. The taper is flatter than 45 degrees.
+    A control reads a tapered move's lead word along the move or along its
+    long axis: the dialect says which (``thread_taper_lead``), and a
+    dialect that does not is refused a tapered thread."""
 
     id: str
     tool: str
@@ -1316,9 +1335,25 @@ class TurnThread:
     spring_passes: int = 1
     rpm: float = field(kw_only=True)
     surface_speed_m_min: float | None = None
+    starts: int = field(default=1, kw_only=True)
+    alternate_flanks: bool = field(default=False, kw_only=True)
+    end_major_radius_mm: float | None = field(default=None, kw_only=True)
+
+    def __post_init__(self):
+        if type(self.starts) is not int or not 1 <= self.starts <= 64:
+            raise ValueError(f"starts {self.starts!r} must be a whole number from 1 to 64: the thread's starts")
+        if type(self.alternate_flanks) is not bool:
+            raise ValueError("alternate_flanks must be True or False")
 
     def to_dict(self):
-        return _op("thread", self.__dict__)
+        data = dict(self.__dict__)
+        # A single start and one-sided infeed are the engine's own: left
+        # out, so a thread written before #54 is the same operation.
+        if data["starts"] == 1:
+            data.pop("starts")
+        if not data["alternate_flanks"]:
+            data.pop("alternate_flanks")
+        return _op("thread", data)
 
 
 @dataclass(frozen=True)

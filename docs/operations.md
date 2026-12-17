@@ -4225,6 +4225,31 @@ roughing setup its allowance.
   depth for that pitch (external 0.61343 P, ISO 965-1 and ASME B1.1;
   internal 0.54127 P, ISO 68-1), so a depth typed as a diameter or a pitch
   too coarse for the insert shows as such (#519).
+  `starts` (#54) cuts a multi-start thread: the lead is `pitch_mm` times
+  the starts, and each start's passes begin one pitch further out along Z.
+  A synchronized pass starts at the same spindle angle every time, so a
+  start one pitch (a share of the lead) further out cuts its groove that
+  share of a turn round from the last; `passes` and `spring_passes` are each
+  start's, and the approach is two leads long.
+  `alternate_flanks=True` (#54) steps the passes down the two flanks in
+  turn, by `infeed_angle_deg` (alternating flank infeed, for coarse pitches:
+  both edges of the insert wear alike; ISCAR's "Infeed Methods" lists it
+  with radial, flank and modified flank). A pass at depth `d` of a thread
+  `D` deep stands `(D - d) tan(infeed)` off the thread's center, on
+  alternate sides, which keeps it inside the finished form; the last pass
+  and the spring passes are on the center. With a radial infeed (0) there
+  is no flank to alternate, and it is refused.
+  `end_major_radius_mm` (#54) cuts a tapered thread: the major radius at
+  `z_end_mm`, with `major_radius_mm` the major radius at `z_start_mm`.
+  Every pass runs along the taper, `depth_mm` below it, and `pitch_mm`
+  stays along the axis (the synchronized feed is that pitch along the
+  move's own length). The taper is flatter than 45 degrees; steeper is a
+  scroll thread, which this operation does not cut. The checks are the
+  straight thread's, along the taper: the stock it must meet and the relief
+  it is allowed are taken in 64 lengths, each at the deepest the thread is
+  within it. Posting a tapered thread needs the dialect's
+  `thread_taper_lead` (see [posts](posts.md)): controls read a tapered
+  move's lead word differently, and camlib assumes none.
   The thread must start where the diameter starts (the passes run
   through everything before it), and its run-out (depth × tan of half the
   profile angle) must be free of shoulders. The stock keeps its crests (only

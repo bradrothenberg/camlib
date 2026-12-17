@@ -1694,10 +1694,13 @@ impl Decoder {
             return Err("unused/unsupported NC words in threading move".into());
         }
         self.position = end;
+        // The feed is along the move: a tapered move's lead word is read
+        // as the control reads it (#54).
+        let along = lead / super::machine::thread_lead_ratio(&d, start, end)?;
         Ok(self.motion_event(
             context,
             Curve::Line { start, end },
-            Some(lead * units * self.rpm),
+            Some(along * units * self.rpm),
             MoveKind::Thread,
         ))
     }
