@@ -5,8 +5,11 @@
 //!   mesh; the drive surface is its upward-facing triangles (normal Z > 0:
 //!   the faces a three-axis ball can touch). Its boundary is explicit: open
 //!   edges and edges against walls or downward faces. Passes end there; they
-//!   are not rolled over edges. The CAD triangles are used as they are:
-//!   the field and the passes are exact on faces of any size or shape.
+//!   are not rolled over edges. The CAD triangles are used as they are,
+//!   but for flat faces given as fans of long slivers, which are
+//!   triangulated again in their own plane (`remesh`: the same surface, far
+//!   fewer windows): the field and the passes are exact on faces of any
+//!   size or shape.
 //! - The field: the exact geodesic distance on that polyhedral surface from
 //!   the seed (a point, the boundary, or a curve), by window propagation
 //!   (`exact`: Mitchell, Mount and Papadimitriou; Surazhsky et al. 2005;
@@ -35,6 +38,7 @@
 //!   flat-surface estimate from the spacing (labelled as such); the
 //!   material check, not this estimate, decides residual stock.
 mod exact;
+mod remesh;
 mod trace;
 
 use super::patterns::GeodesicSeed;
@@ -90,6 +94,13 @@ pub struct GeodesicReport {
     pub mode: &'static str,
     pub stepover_mm: f64,
     pub drive_triangles: usize,
+    /// Flat faces of the target given as fans of long slivers that were
+    /// triangulated again in their own plane (the same surface; `remesh`),
+    /// and how many triangles they came as. Skipped when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub flat_fans_remeshed: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub flat_fan_triangles_given: usize,
     pub levels: usize,
     /// Passes added where the levels left a point farther than half a
     /// stepover from every pass (a peak between levels, a slowly rising
@@ -185,9 +196,19 @@ type Side = Vec<(f64, u32)>;
 /// 2^12): ambiguity below that size is below a micrometre on any part.
 const MAX_DEPTH: usize = 12;
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 /// A ball touches the surface where it is within this of it (mm): the
 /// verification's contact set.
 const TOUCH: f64 = 1e-5;
+
+/// Flat fans of the drive surface are triangulated again with triangles this
+/// many stepovers across (`remesh`). Measured on a 120 x 100 mm floor round
+/// a dome at a 0.5 mm stepover: 34 s at 4 stepovers, 33 s at 8, 38 s at 16,
+/// and 152 s with the fan as given.
+const FLAT_SIZE_STEPOVERS: f64 = 8.;
 
 /// The drive surface: welded, bisected, with per-vertex triangle lists and
 /// its edge topology.
@@ -215,10 +236,22 @@ struct Drive {
     origin: [f64; 2],
     buckets: HashMap<(i64, i64), Vec<u32>>,
     topo: Topology,
+    /// Flat fans triangulated again (`remesh::flats`).
+    flats: remesh::Remeshed,
 }
 
 impl Drive {
     fn build(mesh: &SurfaceMesh, cancel: &impl CancelSignal) -> Result<Self, String> {
+        Self::build_sized(mesh, None, cancel)
+    }
+
+    /// `flat_size`: flat faces given as fans of long slivers are
+    /// triangulated again with triangles about this size (`remesh`).
+    fn build_sized(
+        mesh: &SurfaceMesh,
+        flat_size: Option<f64>,
+        cancel: &impl CancelSignal,
+    ) -> Result<Self, String> {
         // Weld: vertices within a binary64-scale tolerance are one, or
         // within a thousandth of the mesh's declared surface error (points
         // that close are one point of the surface it samples; a
@@ -319,6 +352,22 @@ impl Drive {
                 v[hole.1 as usize].map(|x| (x * 1e4).round() / 1e4)
             ));
         }
+        // Flat fans, triangulated again; the boundary is then that of the
+        // triangles as they are now (points are added on boundary edges).
+        let flats = match flat_size {
+            Some(size) => remesh::flats(&mut v, &mut t, size, tol, cancel)?,
+            None => remesh::Remeshed::default(),
+        };
+        trace::line(|| format!("flat fans triangulated again: {flats:?}"));
+        if flats.patches > 0 {
+            drive_edges.clear();
+            for tri in &t {
+                for e in 0..3 {
+                    let (a, b) = (tri[e], tri[(e + 1) % 3]);
+                    *drive_edges.entry((a.min(b), a.max(b))).or_default() += 1;
+                }
+            }
+        }
         let mut boundary = vec![false; v.len()];
         for (&(a, b), &count) in &drive_edges {
             if count == 1 {
@@ -339,6 +388,7 @@ impl Drive {
             origin: [0., 0.],
             buckets: HashMap::new(),
             topo: Topology::default(),
+            flats,
         };
         drive.index();
         drive.topo = Topology::new(&drive.v, &drive.t, &drive.boundary)?;
@@ -2208,7 +2258,7 @@ pub(crate) fn passes(
             &limited
         }
     };
-    let drive = Drive::build(mesh, cancel)?;
+    let drive = Drive::build_sized(mesh, Some(FLAT_SIZE_STEPOVERS * stepover), cancel)?;
     if tool_centre {
         return centre_mode(
             &drive,
@@ -4024,6 +4074,8 @@ impl Checked<'_> {
             seed,
             stepover_mm: stepover,
             drive_triangles: drive.t.len(),
+            flat_fans_remeshed: drive.flats.patches,
+            flat_fan_triangles_given: drive.flats.triangles_before,
             levels,
             cap_passes: caps,
             planned_coverage_mm: coverage,

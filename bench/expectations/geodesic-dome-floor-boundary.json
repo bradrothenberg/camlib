@@ -1,0 +1,25 @@
+{
+  "name": "geodesic-dome-floor-boundary",
+  "operations": {
+    "finish": {
+      "air_cut_mm": 1581.019,
+      "cut_mm": 8223.696,
+      "cycle_seconds_exact_stop": 796.321,
+      "cycle_seconds_tangent": 783.434,
+      "link_mm": 0.0,
+      "moves": 17140,
+      "plunges": 1761,
+      "rapid_mm": 774.74,
+      "removed_mm3": 889.507,
+      "retracts": 36
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 796.321,
+    "cycle_seconds_tangent": 783.434,
+    "material": null,
+    "moves": 17140,
+    "post_error": null,
+    "posted_blocks": 17163
+  }
+}

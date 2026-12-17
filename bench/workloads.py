@@ -853,6 +853,14 @@ def _waterline_bull_cone():
     return _options(_support("cone_waterline").bull_waterline_job())
 
 
+def _geodesic_dome_floor(seed):
+    # Geodesic finishing of a dome and the flat floor round it, which comes as a fan of slivers (#118).
+    def build():
+        return _options(_support("dome_floor").geodesic_job(seed))
+
+    return build
+
+
 def _waterline_contained():
     # A bore finished under a containment on a 150 x 100 mm plate with a spherical recess (#669).
     return _options(_support("plate_window").contained_waterline_job())
@@ -1634,6 +1642,20 @@ WORKLOADS = (
         {"geodesic": ("Geodesic", 118)},
         _geodesic("boundary"),
         _roof_target,
+    ),
+    Workload(
+        "geodesic-dome-floor",
+        "mill",
+        "Geodesic finishing of a dome and the flat floor round it, rings from the dome's top",
+        {"finish": ("Geodesic", 118)},
+        _geodesic_dome_floor(("point", (30.0, 25.0))),
+    ),
+    Workload(
+        "geodesic-dome-floor-boundary",
+        "mill",
+        "Geodesic finishing of a dome and the flat floor round it, inward from the boundary",
+        {"finish": ("Geodesic", 118)},
+        _geodesic_dome_floor("boundary"),
     ),
     Workload(
         "pencil",

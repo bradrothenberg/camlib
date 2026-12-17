@@ -2660,7 +2660,16 @@ How it is computed:
 - **The drive surface** is the target mesh's upward-facing triangles: the
   faces a three-axis ball can touch, welded into one connected mesh. Its
   boundary (open edges, and edges against walls or downward faces) is
-  explicit: passes end there, never rolling over an edge.
+  explicit: passes end there, never rolling over an edge. A flat face that
+  comes as a fan of long slivers (a floor round the foot of a dome, a top
+  with a filleted rim: 64 triangles or more in one plane, half of them
+  longer than 32 stepovers) is triangulated again in its own plane with
+  triangles about 8 stepovers across (#118): the same surface, so the same
+  distances, but a wave front crossing it leaves far fewer windows. The
+  report's `flat_fans_remeshed` and `flat_fan_triangles_given` count them.
+  On a 120 x 100 mm block with a 15 mm dome at a 0.5 mm stepover this took
+  the plan from 152 s to 34 s from a point seed and from 88 s to 24 s from
+  the boundary, with the same coverage.
 - **The distance** is the exact geodesic distance on that mesh (window
   propagation: Mitchell, Mount and Papadimitriou 1987; Surazhsky et al.
   2005), from polygonal sources (Bommes and Kobbelt 2007). Within a face it
