@@ -4281,6 +4281,22 @@ roughing setup its allowance.
   as before. The planner keeps the original bore path when the installed
   tool passes the move checks along it. The report includes only the portion of a relief reached
   before `z_end_mm`. Every move still passes the insert and holder checks.
+- **The finishing feed from the finish wanted** (#51, #56):
+  `TurnFinish.for_roughness(id, tool, peak_to_valley_um, rpm=...)` and
+  `TurnBoreFinish.for_roughness(id, tool, z_end_mm, peak_to_valley_um,
+  rpm=...)` make the operation with its feed worked out, and
+  `camlib.turning.finishing_feed_mm_rev(nose_radius_mm, peak_to_valley_um)`
+  gives the feed alone. `tool` is the `TurningTool` itself: its nose radius
+  sets the feed. A round nose of radius r fed f every revolution leaves a
+  row of arcs of that radius f apart, which meet in ridges
+  r − sqrt(r² − (f/2)²) above their lowest points: the surface's theoretical
+  peak-to-valley height, by geometry alone. The feed is that solved for f,
+  2 sqrt(h (2r − h)) (for a small h, the usual sqrt(8 r h)): the largest
+  feed whose ridges are no higher than asked. With a 0.8 mm nose, 3.2 µm
+  gives 0.143 mm/rev and 1.6 µm gives 0.101 mm/rev. `feed_limit_mm_rev` caps
+  it (an insert's chip breaker has its own range). Material, wear, vibration
+  and a wiper flat are not in the rule: a measured finish is the judge, and
+  this the starting feed.
 - `TurnFinish(allowance_mm)`: the profile from the front face, the nose
   center a nose radius (plus allowance) outside it: rounded at convex
   corners, trimmed at concave ones. Tangent offset segments share one

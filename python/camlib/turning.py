@@ -1149,6 +1149,44 @@ class TurnToolChange:
         return data
 
 
+def finishing_feed_mm_rev(nose_radius_mm, peak_to_valley_um):
+    """The feed per revolution that leaves a turned surface's ridges ``peak_to_valley_um`` high (#51, #56).
+
+    A round nose of radius r fed f along the surface every revolution leaves a row of arcs of that radius, f
+    apart. They meet in ridges r - sqrt(r^2 - (f / 2)^2) above their lowest points: the theoretical
+    peak-to-valley height of the surface (its Rt), by geometry alone. Solved for the feed:
+    f = 2 sqrt(h (2 r - h)), which for a small h is the usual sqrt(8 r h). It is the largest feed that keeps
+    the ridges at or under h; material, wear, vibration and a wiper flat are not in it, so take a measured
+    finish as the judge and this as the starting feed.
+
+    ``peak_to_valley_um`` is in micrometres and must be positive and less than the nose radius (a ridge as high
+    as the radius is no finish)."""
+    r, h = float(nose_radius_mm), float(peak_to_valley_um) / 1000
+    if not (math.isfinite(r) and r > 0):
+        raise ValueError(f"nose_radius_mm {nose_radius_mm!r} must be positive")
+    if not (math.isfinite(h) and 0 < h < r):
+        raise ValueError(
+            f"peak_to_valley_um {peak_to_valley_um!r} must be positive and less than the nose radius ({r * 1000:g} um)"
+        )
+    return 2 * math.sqrt(h * (2 * r - h))
+
+
+def _for_roughness(cls, id, tool, peak_to_valley_um, positional, feed_limit_mm_rev, options):
+    radius = getattr(tool, "nose_radius_mm", None)
+    if radius is None or not hasattr(tool, "id"):
+        raise TypeError(
+            f"{cls.__name__}.for_roughness needs the TurningTool itself (its nose radius sets the feed), not {tool!r}"
+        )
+    if "feed_mm_rev" in options:
+        raise TypeError(f"{cls.__name__}.for_roughness works the feed out: give feed_limit_mm_rev to cap it")
+    feed = finishing_feed_mm_rev(radius, peak_to_valley_um)
+    if feed_limit_mm_rev is not None:
+        if not feed_limit_mm_rev > 0:
+            raise ValueError(f"feed_limit_mm_rev {feed_limit_mm_rev!r} must be positive")
+        feed = min(feed, feed_limit_mm_rev)
+    return cls(id, tool.id, *positional, feed_mm_rev=feed, **options)
+
+
 def _op(kind, data):
     # Unset options (None) are left out: the engine's defaults.
     return dict(kind=kind, **{k: v for k, v in data.items() if v is not None})
@@ -1458,6 +1496,12 @@ class TurnBoreFinish:
     compensation: str = "computer"
     surface_speed_m_min: float | None = None
 
+    @classmethod
+    def for_roughness(cls, id, tool, z_end_mm, peak_to_valley_um, *, feed_limit_mm_rev=None, **options):
+        """This operation with its feed worked out from the finish wanted (#56), as
+        ``TurnFinish.for_roughness``: ``tool`` is the boring bar's ``TurningTool``."""
+        return _for_roughness(cls, id, tool, peak_to_valley_um, (z_end_mm,), feed_limit_mm_rev, options)
+
     def to_dict(self):
         return _op("bore_finish", self.__dict__)
 
@@ -1501,6 +1545,14 @@ class TurnFinish:
     surface_speed_m_min: float | None = None
     z_from_mm: float | None = field(default=None, kw_only=True)
     z_to_mm: float | None = field(default=None, kw_only=True)
+
+    @classmethod
+    def for_roughness(cls, id, tool, peak_to_valley_um, *, feed_limit_mm_rev=None, **options):
+        """This operation with its feed worked out from the finish wanted (#51): the largest feed whose
+        ridges under ``tool``'s nose stand ``peak_to_valley_um`` high (``finishing_feed_mm_rev``), at most
+        ``feed_limit_mm_rev`` when given. ``tool`` is the ``TurningTool`` itself; the other options are the
+        operation's own (``rpm`` and the rest)."""
+        return _for_roughness(cls, id, tool, peak_to_valley_um, (), feed_limit_mm_rev, options)
 
     def to_dict(self):
         return _op("finish", self.__dict__)

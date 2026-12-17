@@ -207,6 +207,7 @@ _EXPORTS = {
             "DrillInsert",
             "TurnBoreRough",
             "TurnBoreFinish",
+            "finishing_feed_mm_rev",
             "FaceGroove",
             "FaceGrooveInsert",
             "TurnFaceGroove",
