@@ -1202,7 +1202,19 @@ impl PreparedRegion {
             return Err("union closing distance must be finite, 0..1 mm".into());
         }
         let first = regions.first().ok_or("linear union needs an operand")?;
-        let options = first.options;
+        let (closed, operand_error) = Self::linear_union_paths(first, None, regions)?;
+        Self::fill_and_close(first, closed, operand_error, fill_holes_below_mm2, close_mm)
+    }
+
+    /// The integer union of `kept` (if any) and `regions`, in the frame of
+    /// `frame` (its origin, its tolerance's grid), with the largest stated
+    /// error of the operands.
+    fn linear_union_paths(
+        frame: &Self,
+        kept: Option<&LinearUnion>,
+        regions: &[Self],
+    ) -> Result<(Paths64, f64), String> {
+        let options = frame.options;
         if regions.iter().any(|r| {
             r.options.tolerance_mm != options.tolerance_mm || r.linear_components.is_none()
         }) {
@@ -1210,8 +1222,11 @@ impl PreparedRegion {
         }
         let grid = (options.tolerance_mm / 128.).max(1e-8);
         let mut clipper = Clipper64::new();
+        if let Some(kept) = kept {
+            clipper.add_subject(&kept.paths);
+        }
         for r in regions {
-            clipper.add_subject(&integer_paths(r, first.origin, grid, 0.)?);
+            clipper.add_subject(&integer_paths(r, frame.origin, grid, 0.)?);
         }
         let mut closed = vec![];
         if !clipper.execute(ClipType::Union, FillRule::NonZero, &mut closed, None) {
@@ -1220,8 +1235,71 @@ impl PreparedRegion {
         let error = regions
             .iter()
             .map(|r| r.definition.boundary_error_mm)
-            .fold(0f64, f64::max)
-            + options.tolerance_mm;
+            .fold(kept.map_or(0., |k| k.operand_error_mm), f64::max);
+        Ok((closed, error))
+    }
+
+    /// `union_linear_filling` of the operands a kept union was made of and
+    /// `regions` together (#46): the kept union's paths stand for its
+    /// operands. They are on the integer grid already, so nothing of them is
+    /// rounded again; only an intersection with a new operand is.
+    pub(crate) fn union_linear_filling_on(
+        kept: &LinearUnion,
+        regions: &[Self],
+        fill_holes_below_mm2: f64,
+        close_mm: f64,
+    ) -> Result<(Construction, FilledHoles, Option<SeamClosing>), String> {
+        if !fill_holes_below_mm2.is_finite() || fill_holes_below_mm2 < 0. {
+            return Err("hole fill area must be finite and nonnegative".into());
+        }
+        if !close_mm.is_finite() || !(0. ..=1.).contains(&close_mm) {
+            return Err("union closing distance must be finite, 0..1 mm".into());
+        }
+        let (closed, operand_error) = Self::linear_union_paths(&kept.frame, Some(kept), regions)?;
+        Self::fill_and_close(
+            &kept.frame,
+            closed,
+            operand_error,
+            fill_holes_below_mm2,
+            close_mm,
+        )
+    }
+
+    /// The integer union of `kept` (if any) and `regions`, kept as the
+    /// backend returns it: not a region (its boundaries may touch), only an
+    /// operand for `union_linear_filling_on` and for this again.
+    pub(crate) fn union_linear_kept(
+        kept: Option<LinearUnion>,
+        regions: &[Self],
+    ) -> Result<Option<LinearUnion>, String> {
+        let frame = match (&kept, regions.first()) {
+            (Some(k), _) => k.frame.definition.clone().prepare(k.frame.options)?,
+            (None, Some(first)) => first.definition.clone().prepare(first.options)?,
+            (None, None) => return Ok(None),
+        };
+        if regions.is_empty() {
+            return Ok(kept);
+        }
+        let (paths, operand_error_mm) = Self::linear_union_paths(&frame, kept.as_ref(), regions)?;
+        Ok(Some(LinearUnion {
+            paths,
+            frame,
+            operand_error_mm,
+        }))
+    }
+
+    /// The tail of `union_linear_filling`: the integer union `closed` of
+    /// operands whose largest stated error is `operand_error`, made a region.
+    fn fill_and_close(
+        first: &Self,
+        mut closed: Paths64,
+        operand_error: f64,
+        fill_holes_below_mm2: f64,
+        close_mm: f64,
+    ) -> Result<(Construction, FilledHoles, Option<SeamClosing>), String> {
+        let options = first.options;
+        let grid = (options.tolerance_mm / 128.).max(1e-8);
+        let error = operand_error + options.tolerance_mm;
         // The exact union, and the union closed by the declared distance.
         // Seams between the operands show in the exact union as boundaries
         // that touch (it is then not a valid region) or as sliver holes and
@@ -1307,6 +1385,16 @@ impl PreparedRegion {
         )
         .map(|r| (r.report, filled))
     }
+}
+
+/// An integer union of linear regions as the backend returned it, kept to
+/// be joined with more (`PreparedRegion::union_linear_kept`, #46).
+pub(crate) struct LinearUnion {
+    paths: Paths64,
+    /// The operand every other is read in the frame of (origin, tolerance).
+    frame: PreparedRegion,
+    /// The largest stated boundary error of the operands joined.
+    operand_error_mm: f64,
 }
 
 /// Twice the signed area of integer paths, exactly.

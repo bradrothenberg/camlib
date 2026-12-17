@@ -848,6 +848,11 @@ def _waterline():
     return dict(config, stock=stock)
 
 
+def _waterline_bull_cone():
+    # A bull-nose end mill down a 45 degree cone, a level a millimetre (#46).
+    return _options(_support("cone_waterline").bull_waterline_job())
+
+
 # --- production-density variants (engine performance at realistic density) ---
 
 
@@ -1640,6 +1645,13 @@ WORKLOADS = (
         {"finish-levels": ("Waterline", 46)},
         _waterline,
         _solid("waterline", "target"),
+    ),
+    Workload(
+        "waterline-bull-cone",
+        "mill",
+        "Waterline finishing of a 45 degree cone with a bull-nose end mill",
+        {"walls": ("Waterline", 46)},
+        _waterline_bull_cone,
     ),
     Workload(
         "steep-and-shallow",

@@ -2856,8 +2856,21 @@ Required: `surface`, `floor_z_mm`, `top_z_mm`, `bottom_z_mm`, `stepdown_mm`,
 `clearance_z_mm`. Ball end mill contours at constant Z, the complement of
 parallel finishing on steep walls. A flat end mill's contours are the exact
 offset of the part's outline above each level; a bull nose's are built the
-same way in thin bands over its corner height, never closer than allowed and
-at most a few hundredths of the corner radius farther out.
+same way in thin bands over its corner height, never closer than allowed.
+Each band is grown by the largest reach of the corner in it, a few hundredths
+of the corner radius more than its least; and it takes the part's outline at
+its own lowest height, so on a sloping wall it also stands off by what the
+wall moves over the band's height (measured on a 45 degree cone with a 1 mm
+corner: 0.1 to 0.24 mm in plan, the stated mesh and shadow errors included).
+
+A level round a curved wall follows the mesh's facets: a short line and a
+tiny arc for each, in every band, thousands of strokes a loop. Where joining
+them at least halves a level's strokes, the level is grown by half of
+`contour_error_mm` and its runs of short strokes are joined within the other
+half (#46): the tool is never closer to the part than on the exact loops, and
+at most the contour error farther. Arcs that are not tiny (a prismatic
+corner's) stay arcs, and a level of few strokes is cut on its exact loops,
+unmoved. The report's `joined_levels` counts the levels joined.
 
 Direction: `cutting_sense` is `"climb"` (the default) or `"conventional"`
 milling with a clockwise spindle, round bosses and inside cavities alike. It

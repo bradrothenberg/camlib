@@ -453,87 +453,8 @@ impl PreparedRoughingTarget {
         let options = ConstructionOptions {
             tolerance_mm: self.tolerance,
         };
-        // The planar kernel's shortest edge (`planar::constructed::normalize`),
-        // within the numerical reserve for every admitted tolerance.
-        let snap = 1e-6_f64.max(self.tolerance / 4.) * 1.001;
-        let mut regions: Vec<PreparedRegion> = vec![];
-        let mut vertices = 0;
-        let mut projected = 0;
-        let mut degenerate = 0;
-        for &triangle in self.mesh.triangles.iter() {
-            check(cancel)?;
-            *work = work
-                .checked_add(1)
-                .ok_or("roughing clipping work overflow")?;
-            let points = clipped(triangle, level, snap);
-            if points.is_empty() {
-                continue;
-            }
-            let area = if points.len() >= 3 {
-                (1..points.len() - 1)
-                    .map(|i| orientation(points[0], points[i], points[i + 1]))
-                    .sum::<f64>()
-            } else {
-                0.
-            };
-            // A small Minkowski box preserves even vertical walls/points.
-            // This is explicit overprotection, not a mesh or point sample.
-            let pad = 32. * self.tolerance;
-            let piece = |points: &[Point], enclosed: bool| {
-                let points = if enclosed {
-                    hull(
-                        points
-                            .iter()
-                            .flat_map(|p| {
-                                [-pad, pad].into_iter().flat_map(move |x| {
-                                    [-pad, pad].into_iter().map(move |y| [p[0] + x, p[1] + y])
-                                })
-                            })
-                            .collect(),
-                    )
-                } else {
-                    points.to_vec()
-                };
-                let count = points.len();
-                PlanarRegion {
-                    version: 1,
-                    units: "mm".into(),
-                    name: "retained-column-shadow".into(),
-                    components: vec![Component {
-                        outer: Boundary {
-                            vertices: points.into_iter().map(|p| [p[0], p[1], 0.]).collect(),
-                        },
-                        holes: vec![],
-                    }],
-                    boundary_error_mm: self.mesh.surface_error_mm
-                        + self.numerical
-                        + if enclosed { pad * 2f64.sqrt() } else { 0. },
-                    source: serde_json::Value::Null,
-                }
-                .prepare_generated(options)
-                .map(|region| (region, count))
-            };
-            let (region, count) = if area <= (64. * self.tolerance).powi(2) {
-                degenerate += 1;
-                piece(&points, true)?
-            } else {
-                match piece(&points, false) {
-                    Ok(piece) => piece,
-                    // A needle: its area is real, but the planar kernel
-                    // cannot take it as a polygon (an edge below its
-                    // resolution that cannot be collapsed). Enclosed like an
-                    // edge-on facet, never dropped; a facet the kernel cannot
-                    // take even enclosed is a refusal.
-                    Err(_) => {
-                        degenerate += 1;
-                        piece(&points, true)?
-                    }
-                }
-            };
-            vertices += count;
-            regions.push(region);
-            projected += 1;
-        }
+        let (mut regions, vertices, projected, degenerate) =
+            self.column_pieces(level, |_| true, work, cancel)?;
         check(cancel)?;
         let unions = usize::from(regions.len() > 1);
         let mut filled = FilledHoles::default();
@@ -633,6 +554,276 @@ impl PreparedRoughingTarget {
             input_vertices: vertices,
             output_vertices: count_vertices(&region),
             boolean_operations: unions,
+            boundary_error_mm: region.boundary_error_mm,
+        };
+        Ok(RoughingShadow { region, report })
+    }
+}
+
+/// The union of the facets wholly at or above one level (`ShadowCache`).
+struct Settled {
+    level: f64,
+    /// Their integer union, as the backend returns it; None with no facet.
+    union: Option<crate::planar::LinearUnion>,
+    /// Facets in it, how many of them were enclosed (edge-on, or a needle),
+    /// and the vertices that went in.
+    pieces: usize,
+    degenerate: usize,
+    vertices: usize,
+}
+
+/// What the shadows of one target at the levels asked so far have in common,
+/// the lowest levels kept (#46).
+///
+/// A shadow at a level is the union of every facet's part at or above it:
+/// 14,000 pieces half way down a finely meshed cone, joined from nothing for
+/// each of a bull-nose waterline's 25 bands at each level. A facet wholly
+/// above the level gives the same piece at every lower level, so the integer
+/// union of those (`Settled`) is kept and built on: at a lower level it is
+/// joined with the facets that have since come wholly above, and a shadow is
+/// that union joined with the pieces of the facets the level cuts through,
+/// then filled and closed exactly as from all the pieces
+/// (`PreparedRegion::union_linear_filling_on`). The operands are the same
+/// pieces, joined in steps; a kept union's vertices are on the backend's
+/// integer grid already, so only an intersection with a new piece is
+/// rounded, once, as before. The result is the same region to within that
+/// rounding (the grid, a hundredth of the union's stated tolerance), with
+/// the same stated error.
+#[derive(Default)]
+pub(crate) struct ShadowCache {
+    kept: Vec<Settled>,
+}
+
+/// The levels a `ShadowCache` keeps: the lowest, which the next ones build
+/// on (a bull-nose level asks for 25).
+const SHADOW_CACHE_LEVELS: usize = 40;
+
+impl PreparedRoughingTarget {
+    /// The planar pieces of the facets' parts at or above `level`, with how
+    /// many vertices went in, how many facets were projected and how many of
+    /// those were enclosed (edge-on, or a needle). `wanted`: which facets,
+    /// by their lowest height.
+    fn column_pieces(
+        &self,
+        level: f64,
+        wanted: impl Fn(f64) -> bool,
+        work: &mut usize,
+        cancel: &impl CancelSignal,
+    ) -> Result<(Vec<PreparedRegion>, usize, usize, usize), String> {
+        let options = ConstructionOptions {
+            tolerance_mm: self.tolerance,
+        };
+        // The planar kernel's shortest edge (`planar::constructed::normalize`),
+        // within the numerical reserve for every admitted tolerance.
+        let snap = 1e-6_f64.max(self.tolerance / 4.) * 1.001;
+        let mut regions: Vec<PreparedRegion> = vec![];
+        let mut vertices = 0;
+        let mut projected = 0;
+        let mut degenerate = 0;
+        for &triangle in self.mesh.triangles.iter() {
+            if !wanted(triangle[0][2].min(triangle[1][2]).min(triangle[2][2])) {
+                continue;
+            }
+            check(cancel)?;
+            *work = work
+                .checked_add(1)
+                .ok_or("roughing clipping work overflow")?;
+            let points = clipped(triangle, level, snap);
+            if points.is_empty() {
+                continue;
+            }
+            let area = if points.len() >= 3 {
+                (1..points.len() - 1)
+                    .map(|i| orientation(points[0], points[i], points[i + 1]))
+                    .sum::<f64>()
+            } else {
+                0.
+            };
+            // A small Minkowski box preserves even vertical walls/points.
+            // This is explicit overprotection, not a mesh or point sample.
+            let pad = 32. * self.tolerance;
+            let piece = |points: &[Point], enclosed: bool| {
+                let points = if enclosed {
+                    hull(
+                        points
+                            .iter()
+                            .flat_map(|p| {
+                                [-pad, pad].into_iter().flat_map(move |x| {
+                                    [-pad, pad].into_iter().map(move |y| [p[0] + x, p[1] + y])
+                                })
+                            })
+                            .collect(),
+                    )
+                } else {
+                    points.to_vec()
+                };
+                let count = points.len();
+                PlanarRegion {
+                    version: 1,
+                    units: "mm".into(),
+                    name: "retained-column-shadow".into(),
+                    components: vec![Component {
+                        outer: Boundary {
+                            vertices: points.into_iter().map(|p| [p[0], p[1], 0.]).collect(),
+                        },
+                        holes: vec![],
+                    }],
+                    boundary_error_mm: self.mesh.surface_error_mm
+                        + self.numerical
+                        + if enclosed { pad * 2f64.sqrt() } else { 0. },
+                    source: serde_json::Value::Null,
+                }
+                .prepare_generated(options)
+                .map(|region| (region, count))
+            };
+            let (region, count) = if area <= (64. * self.tolerance).powi(2) {
+                degenerate += 1;
+                piece(&points, true)?
+            } else {
+                match piece(&points, false) {
+                    Ok(piece) => piece,
+                    // A needle: its area is real, but the planar kernel
+                    // cannot take it as a polygon (an edge below its
+                    // resolution that cannot be collapsed). Enclosed like an
+                    // edge-on facet, never dropped; a facet the kernel cannot
+                    // take even enclosed is a refusal.
+                    Err(_) => {
+                        degenerate += 1;
+                        piece(&points, true)?
+                    }
+                }
+            };
+            vertices += count;
+            regions.push(region);
+            projected += 1;
+        }
+        Ok((regions, vertices, projected, degenerate))
+    }
+
+    /// The union of the facets wholly at or above `level`, built on the
+    /// nearest kept one above it, and kept: its place in the cache.
+    fn settled(
+        &self,
+        cache: &mut ShadowCache,
+        level: f64,
+        work: &mut usize,
+        cancel: &impl CancelSignal,
+    ) -> Result<usize, String> {
+        if let Some(i) = cache.kept.iter().position(|s| s.level == level) {
+            return Ok(i);
+        }
+        let base = (0..cache.kept.len())
+            .filter(|&i| cache.kept[i].level > level)
+            .min_by(|&a, &b| cache.kept[a].level.total_cmp(&cache.kept[b].level));
+        let above = base.map_or(f64::INFINITY, |i| cache.kept[i].level);
+        // A facet wholly at or above the level is whole at every level
+        // under it: the piece is the same one.
+        let (regions, mut vertices, mut pieces, mut degenerate) = self.column_pieces(
+            level,
+            |lowest| lowest >= level && lowest < above,
+            work,
+            cancel,
+        )?;
+        check(cancel)?;
+        // The one above is built on once: the levels come highest first.
+        // Taken, not copied; one asked for again is made again.
+        let mut kept = None;
+        if let Some(i) = base {
+            let base = cache.kept.swap_remove(i);
+            vertices += base.vertices;
+            pieces += base.pieces;
+            degenerate += base.degenerate;
+            kept = base.union;
+        }
+        let union = PreparedRegion::union_linear_kept(kept, &regions)?;
+        cache.kept.push(Settled {
+            level,
+            union,
+            pieces,
+            degenerate,
+            vertices,
+        });
+        if cache.kept.len() > SHADOW_CACHE_LEVELS {
+            let highest = (0..cache.kept.len() - 1)
+                .max_by(|&a, &b| cache.kept[a].level.total_cmp(&cache.kept[b].level))
+                .unwrap();
+            cache.kept.swap_remove(highest);
+        }
+        Ok(cache.kept.iter().position(|s| s.level == level).unwrap())
+    }
+
+    /// `shadow_for_cutter`, built on what this cache has kept (`ShadowCache`).
+    pub(crate) fn shadow_cached(
+        &self,
+        cache: &mut ShadowCache,
+        tip_z_mm: f64,
+        axial_allowance_mm: f64,
+        cutter_radius_mm: f64,
+        work: &mut usize,
+        cancel: &impl CancelSignal,
+    ) -> Result<RoughingShadow, String> {
+        let scratch = |work: &mut usize| {
+            self.shadow_for_cutter(tip_z_mm, axial_allowance_mm, cutter_radius_mm, work, cancel)
+        };
+        if !tip_z_mm.is_finite()
+            || tip_z_mm.abs() > 1e6
+            || !axial_allowance_mm.is_finite()
+            || !(0. ..=1e6).contains(&axial_allowance_mm)
+            || !cutter_radius_mm.is_finite()
+            || !(0. ..=1e6).contains(&cutter_radius_mm)
+        {
+            // Refused there, by name.
+            return scratch(work);
+        }
+        let level = tip_z_mm - axial_allowance_mm - self.mesh.surface_error_mm - self.numerical;
+        let index = self.settled(cache, level, work, cancel)?;
+        let settled = &cache.kept[index];
+        // The facets the level cuts through, clipped at it.
+        let (regions, vertices, projected, degenerate) =
+            self.column_pieces(level, |lowest| lowest < level, work, cancel)?;
+        // One piece or none is returned as it is from the pieces, too.
+        let Some(kept) = settled
+            .union
+            .as_ref()
+            .filter(|_| settled.pieces + projected >= 2)
+        else {
+            return scratch(work);
+        };
+        check(cancel)?;
+        let fill_below_mm2 = std::f64::consts::PI * (cutter_radius_mm / 2.).powi(2);
+        let Ok((union, filled, seam_closing)) = PreparedRegion::union_linear_filling_on(
+            kept,
+            &regions,
+            fill_below_mm2,
+            self.mesh.surface_error_mm,
+        ) else {
+            // Its refusal is worded from the pieces.
+            return scratch(work);
+        };
+        let mut region = union.region;
+        region.source = serde_json::json!({"adapter":"flat_column_shadow_v1","target_source_sha256":self.source_sha256});
+        check(cancel)?;
+        let enclosed = settled.degenerate + degenerate;
+        let report = ShadowReport {
+            tip_z_mm,
+            protected_from_z_mm: level,
+            axial_allowance_mm,
+            source_error_mm: self.mesh.surface_error_mm,
+            numerical_z_reserve_mm: self.numerical,
+            projected_triangles: settled.pieces + projected,
+            enclosed_degenerate_projections: enclosed,
+            filled_holes: filled.holes,
+            filled_hole_area_mm2: filled.area_mm2,
+            seam_closing,
+            simplified: None,
+            projection_enclosure_mm: if enclosed > 0 {
+                32. * self.tolerance * 2f64.sqrt()
+            } else {
+                0.
+            },
+            input_vertices: settled.vertices + vertices,
+            output_vertices: count_vertices(&region),
+            boolean_operations: 1,
             boundary_error_mm: region.boundary_error_mm,
         };
         Ok(RoughingShadow { region, report })
@@ -2459,6 +2650,148 @@ mod simplify_tests {
             centres.normalization_error_mm, 0.,
             "{:?}",
             centres.diagnostics
+        );
+    }
+}
+
+#[cfg(test)]
+mod shadow_cache_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    /// A cone on a square base, top at Z 35: R 30 at Z 10 to R 5 at Z 35, in
+    /// `rings` bands of `around` facets pairs, with a flat top.
+    fn cone(rings: usize, around: usize) -> SurfaceMesh {
+        let at = |ring: usize, k: usize| {
+            let f = ring as f64 / rings as f64;
+            let (r, z) = (30. - 25. * f, 10. + 25. * f);
+            // Every other ring is turned half a facet, as a mesher leaves it.
+            let a = std::f64::consts::TAU * ((k % around) as f64 + 0.5 * (ring % 2) as f64)
+                / around as f64;
+            [r * a.cos(), r * a.sin(), z]
+        };
+        let mut triangles = vec![];
+        for ring in 0..rings {
+            for k in 0..around {
+                let (a, b) = (at(ring, k), at(ring, k + 1));
+                let (c, d) = (at(ring + 1, k), at(ring + 1, k + 1));
+                triangles.push([a, b, d]);
+                triangles.push([a, d, c]);
+            }
+        }
+        for k in 0..around {
+            triangles.push([[0., 0., 35.], at(rings, k), at(rings, k + 1)]);
+        }
+        for (a, b, c) in [
+            ([-40., -40.], [40., -40.], [40., 40.]),
+            ([-40., -40.], [40., 40.], [-40., 40.]),
+        ] {
+            triangles.push([[a[0], a[1], 10.], [b[0], b[1], 10.], [c[0], c[1], 10.]]);
+        }
+        SurfaceMesh {
+            version: 1,
+            units: "mm".into(),
+            triangles: triangles.into(),
+            surface_error_mm: 0.005,
+            source: serde_json::Value::Null,
+        }
+    }
+
+    fn sorted(region: &PlanarRegion) -> Vec<[f64; 2]> {
+        let mut points: Vec<[f64; 2]> = region
+            .components
+            .iter()
+            .flat_map(|c| std::iter::once(&c.outer).chain(&c.holes))
+            .flat_map(|b| b.vertices.iter().map(|v| [v[0], v[1]]))
+            .collect();
+        points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        points
+    }
+
+    #[test]
+    fn a_shadow_built_on_the_kept_union_is_the_one_from_the_pieces() {
+        // #46: a bull-nose waterline's bands, level after level down a cone.
+        let cancel = AtomicBool::new(false);
+        let target = PreparedRoughingTarget::prepare(cone(40, 96), 1e-5, &cancel).unwrap();
+        let mut cache = ShadowCache::default();
+        let mut compared = 0;
+        // Three levels of bands from the top down (each level's highest band
+        // first, as the waterline asks), then one far below, then one back
+        // above everything kept (made from nothing again).
+        let mut asks: Vec<(f64, f64)> = vec![];
+        for level in [33.3, 32.3, 31.3] {
+            for k in (0..=6).rev() {
+                let u = (k as f64 / 6.).powi(3);
+                asks.push((level + u, 4. + (1. - (1. - u).powi(2)).max(0.).sqrt()));
+            }
+        }
+        asks.push((14.7, 5.));
+        asks.push((34.2, 4.5));
+        asks.push((32.3, 4.));
+        for (tip, radius) in asks {
+            let built = target
+                .shadow_cached(&mut cache, tip, 0.005, radius, &mut 0, &cancel)
+                .unwrap();
+            let pieces = target
+                .shadow_for_cutter(tip, 0.005, radius, &mut 0, &cancel)
+                .unwrap();
+            let (a, b) = (&built.report, &pieces.report);
+            assert_eq!(
+                (
+                    a.projected_triangles,
+                    a.enclosed_degenerate_projections,
+                    a.input_vertices,
+                    a.output_vertices,
+                    a.filled_holes
+                ),
+                (
+                    b.projected_triangles,
+                    b.enclosed_degenerate_projections,
+                    b.input_vertices,
+                    b.output_vertices,
+                    b.filled_holes
+                ),
+                "tip {tip}"
+            );
+            assert!(a.projected_triangles > 96, "tip {tip}");
+            assert!(
+                (built.region.boundary_error_mm - pieces.region.boundary_error_mm).abs() < 1e-12,
+                "tip {tip}"
+            );
+            assert_eq!(
+                built.region.components.len(),
+                pieces.region.components.len()
+            );
+            // The same boundary, vertex for vertex, to within the union's
+            // stated tolerance (in fact its integer grid).
+            for (p, q) in sorted(&built.region).iter().zip(sorted(&pieces.region)) {
+                assert!(
+                    (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-5,
+                    "tip {tip}: {p:?} {q:?}"
+                );
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, 24);
+        assert!(cache.kept.len() <= SHADOW_CACHE_LEVELS);
+    }
+
+    #[test]
+    fn a_level_above_the_part_and_a_bad_level_are_answered_as_from_the_pieces() {
+        let cancel = AtomicBool::new(false);
+        let target = PreparedRoughingTarget::prepare(cone(8, 24), 1e-5, &cancel).unwrap();
+        let mut cache = ShadowCache::default();
+        let above = target
+            .shadow_cached(&mut cache, 40., 0., 5., &mut 0, &cancel)
+            .unwrap();
+        assert!(above.region.components.is_empty());
+        assert_eq!(
+            target
+                .shadow_cached(&mut cache, f64::NAN, 0., 5., &mut 0, &cancel)
+                .err(),
+            target
+                .shadow_for_cutter(f64::NAN, 0., 5., &mut 0, &cancel)
+                .err()
         );
     }
 }

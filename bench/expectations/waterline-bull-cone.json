@@ -1,0 +1,25 @@
+{
+  "name": "waterline-bull-cone",
+  "operations": {
+    "walls": {
+      "air_cut_mm": 328.748,
+      "cut_mm": 4629.544,
+      "cycle_seconds_exact_stop": 498.748,
+      "cycle_seconds_tangent": 498.748,
+      "link_mm": 0.0,
+      "moves": 6776,
+      "plunges": 26,
+      "rapid_mm": 434.052,
+      "removed_mm3": 86674.879,
+      "retracts": 51
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 498.748,
+    "cycle_seconds_tangent": 498.748,
+    "material": null,
+    "moves": 6776,
+    "post_error": null,
+    "posted_blocks": 6799
+  }
+}
