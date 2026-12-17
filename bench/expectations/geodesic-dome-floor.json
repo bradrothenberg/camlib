@@ -2,12 +2,12 @@
   "name": "geodesic-dome-floor",
   "operations": {
     "finish": {
-      "air_cut_mm": 681.314,
+      "air_cut_mm": 674.644,
       "cut_mm": 6902.846,
-      "cycle_seconds_exact_stop": 961.827,
-      "cycle_seconds_tangent": 945.622,
+      "cycle_seconds_exact_stop": 954.839,
+      "cycle_seconds_tangent": 945.574,
       "link_mm": 0.0,
-      "moves": 34145,
+      "moves": 33767,
       "plunges": 388,
       "rapid_mm": 265.686,
       "removed_mm3": 914.059,
@@ -15,11 +15,11 @@
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 961.827,
-    "cycle_seconds_tangent": 945.622,
+    "cycle_seconds_exact_stop": 954.839,
+    "cycle_seconds_tangent": 945.574,
     "material": null,
-    "moves": 34145,
+    "moves": 33767,
     "post_error": null,
-    "posted_blocks": 34168
+    "posted_blocks": 33790
   }
 }
