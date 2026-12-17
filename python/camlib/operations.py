@@ -241,6 +241,8 @@ def _pattern_dict(op, kind, pattern_fields):
         pattern = {k: v.to_dict() if hasattr(v, "to_dict") else v for k, v in pattern.items()}
     if pattern.get("outer_radius_mm", 0) is None:
         pattern.pop("outer_radius_mm")
+    if pattern.get("max_stepover_mm", 0) is None:
+        pattern.pop("max_stepover_mm")
     result.update(
         kind="parallel",
         pattern={"kind": kind, **pattern},
@@ -696,11 +698,24 @@ class Radial:
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
+    # The most neighbouring spokes may be apart, measured along the surface (mm, #41): shorter spokes are added
+    # between those of angular_step_deg from where they are farther apart than this, so the spacing is bounded
+    # everywhere and no spoke runs where its neighbours are already near. None: the spokes of angular_step_deg alone.
+    max_stepover_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         return _pattern_dict(
             self,
             "radial",
-            ("center_mm", "angular_step_deg", "inner_radius_mm", "outer_radius_mm", "start_angle_deg", "alternate"),
+            (
+                "center_mm",
+                "angular_step_deg",
+                "inner_radius_mm",
+                "outer_radius_mm",
+                "start_angle_deg",
+                "alternate",
+                "max_stepover_mm",
+            ),
         )
 
 

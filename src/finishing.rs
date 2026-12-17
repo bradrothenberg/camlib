@@ -1004,6 +1004,13 @@ pub struct ParallelReport {
     pub triangles: usize,
     pub rows: usize,
     pub row_pitch_mm: f64,
+    /// Radial with `max_stepover_mm` (#41): the shorter spokes added between
+    /// those of the angular step, and the most the angle between two was
+    /// halved. `row_pitch_mm` is then the bound itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radial_spokes_added: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radial_halvings: Option<usize>,
     /// The scallop height asked for, and the stepover it set (#618).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scallop_height_mm: Option<f64>,
@@ -1599,7 +1606,7 @@ impl ParallelPlan {
             return Err("surface target exceeds initial stock top".into());
         }
         let mut limits = slope_limits("parallel finishing", op.slope_from_deg, op.slope_to_deg)?;
-        let (mut passes, spoke_pitch) = Self::passes(&op, spec, radius)?;
+        let (mut passes, spoke_pitch, spokes) = Self::passes(&op, mesh, spec, radius, cancel)?;
         let axis = if op.axis == TraverseAxis::X { 0 } else { 1 };
         let cross = 1 - axis;
         // The direction the rows step in, and the rounded rectangle's extent
@@ -2062,6 +2069,8 @@ impl ParallelPlan {
             triangles: mesh.triangles.len(),
             rows,
             row_pitch_mm: pitch,
+            radial_spokes_added: spokes.map(|s| s.added),
+            radial_halvings: spokes.map(|s| s.halvings),
             scallop_height_mm: scallop.map(|(h, _)| h),
             scallop_stepover_mm: scallop.map(|(_, s)| s),
             pass_angle_deg: angle.map(f64::to_degrees),
@@ -2210,9 +2219,11 @@ impl ParallelPlan {
     /// cutter radius (beyond it the cutter cannot touch stock).
     fn passes(
         op: &ParallelOperation,
+        mesh: &SurfaceMesh,
         spec: &StockSpec,
         radius: f64,
-    ) -> Result<(Vec<Pass>, f64), String> {
+        cancel: &impl CancelSignal,
+    ) -> Result<(Vec<Pass>, f64, Option<patterns::RadialSpokes>), String> {
         let lo = [spec.min_mm[0] - radius, spec.min_mm[1] - radius];
         let hi = [spec.max_mm[0] + radius, spec.max_mm[1] + radius];
         // Reserve part of the pattern error for the optional fitted arc.
@@ -2248,6 +2259,7 @@ impl ParallelPlan {
             Ok::<_, String>(outer)
         };
         let mut spoke_pitch = 0.;
+        let mut spokes = None;
         let passes = match &op.pattern {
             // Pencil passes need the prepared surface: found in prepare.
             FinishPattern::Raster
@@ -2281,6 +2293,7 @@ impl ParallelPlan {
                 outer_radius_mm,
                 start_angle_deg,
                 alternate,
+                max_stepover_mm,
             } => {
                 let outer = radii(center_mm, inner_radius_mm, outer_radius_mm)?;
                 crate::heights::require(
@@ -2296,18 +2309,48 @@ impl ParallelPlan {
                         ),
                     ],
                 )?;
-                let spokes = (360. / angular_step_deg).ceil();
-                crate::resources::check_memory(spokes as u128 * 64, "radial spokes")?;
-                // Widest spacing, at the outer end of the spokes.
-                spoke_pitch = outer * (360. / spokes).to_radians();
-                patterns::radial(
-                    center_mm,
-                    inner_radius_mm,
-                    outer,
-                    angular_step_deg.to_radians(),
-                    start_angle_deg.to_radians(),
-                    alternate,
-                )
+                let count = (360. / angular_step_deg).ceil();
+                crate::resources::check_memory(count as u128 * 64, "radial spokes")?;
+                match max_stepover_mm {
+                    None => {
+                        // Widest spacing, at the outer end of the spokes.
+                        spoke_pitch = outer * (360. / count).to_radians();
+                        patterns::radial(
+                            center_mm,
+                            inner_radius_mm,
+                            outer,
+                            angular_step_deg.to_radians(),
+                            start_angle_deg.to_radians(),
+                            alternate,
+                        )
+                    }
+                    Some(most) => {
+                        crate::heights::require(
+                            "radial",
+                            [(
+                                most.is_finite() && most > guard && most <= 1e6,
+                                format!("max_stepover_mm {most} must be finite and positive"),
+                            )],
+                        )?;
+                        // The spokes are no farther apart than this along
+                        // the surface, anywhere (`radial_bounded`, #41).
+                        spoke_pitch = most;
+                        let (found, made) = patterns::radial_bounded(
+                            center_mm,
+                            inner_radius_mm,
+                            outer,
+                            angular_step_deg.to_radians(),
+                            start_angle_deg.to_radians(),
+                            alternate,
+                            most,
+                            &mesh.triangles,
+                            radius,
+                            cancel,
+                        )?;
+                        spokes = Some(made);
+                        found
+                    }
+                }
                 .iter()
                 .flat_map(|spoke| patterns::clip(spoke, lo, hi))
                 .collect()
@@ -2351,7 +2394,7 @@ impl ParallelPlan {
                 passes
             }
         };
-        Ok((passes, spoke_pitch))
+        Ok((passes, spoke_pitch, spokes))
     }
     /// XY extent of raster row `row` (as setup_row), for slope-limited passes.
     fn raster_row(

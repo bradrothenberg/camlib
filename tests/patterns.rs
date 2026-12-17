@@ -189,6 +189,7 @@ fn radial_spokes_and_project_curves() {
             outer_radius_mm: Some(9.),
             start_angle_deg: 0.,
             alternate: true,
+            max_stepover_mm: None,
         },
     );
     let (_, plan, stock) = run(&m, op);
@@ -277,6 +278,7 @@ fn pattern_parameters_fail_precisely() {
         outer_radius_mm: None,
         start_angle_deg: 0.,
         alternate: true,
+        max_stepover_mm: None,
     };
     let mut op = operation(&m, radial.clone());
     op.stepover_mm = 0.5;
@@ -321,6 +323,7 @@ fn pattern_parameters_fail_precisely() {
             outer_radius_mm: None,
             start_angle_deg: 0.,
             alternate: true,
+            max_stepover_mm: None,
         },
     );
     assert!(error(op).contains("angular_step_deg 0 must be within (0, 180]"));

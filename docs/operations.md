@@ -2688,6 +2688,28 @@ continuous clearance), along other XY patterns:
   starting at `start_angle_deg` (0).
   `inner_radius_mm` avoids overlapping spokes at the center; `alternate`
   (default) runs every other spoke inward to shorten links.
+  `max_stepover_mm=` (#41) bounds the spacing between neighbouring spokes,
+  measured along the surface: spokes of `angular_step_deg` alone are as far
+  apart as the radius makes them, and farther along a surface that slopes
+  across them. With the bound, a shorter spoke is added half way between two
+  neighbours over the radii where they would be more than `max_stepover_mm`
+  apart, and between those again, so `angular_step_deg` is then the coarsest
+  spacing (60 or 90 degrees is usual) and no spoke runs where its neighbours
+  are already near: the centre is not cut over and over. The slope across
+  the spokes is taken from the part's facets and never under-estimated (the
+  steepest within the cutter's radius of the wedge between two spokes, over
+  rings a `max_stepover_mm` wide), so the bound holds everywhere the ball
+  rests; a surface too steep across the spokes for 65,536 times the spokes
+  is refused by name (finish it with a waterline, or limit the slope). With
+  `alternate` the spokes are then cut as one path, band by band of the
+  radius: out along one, across to the next (no farther than the bound), in
+  along it. A spoke starts on a ladder of radii 1.19 apart, so a little
+  earlier than it needs. The report gives `radial_spokes_added`,
+  `radial_halvings` and the bound as `row_pitch_mm`. Measured on a 62 mm
+  dome with a 6 mm ball and a 0.5 mm bound, spokes from the dome's top:
+  17.8 m of cutting in one path, every reachable point within 0.025 mm of a
+  pass; 360 spokes a degree apart cut 14.2 m in 360 passes and are 0.63 mm
+  apart at the rim.
 - `Project(..., clearance_z_mm, paths)`: `TracePath` lines and arcs followed
   on the surface, with the ball resting on it (plus `stock_to_leave_mm`).
   The paths are not offset by the tool radius and must lie within the stock.

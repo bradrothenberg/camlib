@@ -45,6 +45,13 @@ pub enum FinishPattern {
         /// otherwise every spoke runs outward.
         #[serde(default = "yes")]
         alternate: bool,
+        /// The most the spokes may be apart, measured along the surface
+        /// (#41): shorter spokes are added between them from where they
+        /// are farther apart than this (`radial_bounded`). None: the spokes
+        /// of `angular_step_deg` alone, as far apart as the radius makes
+        /// them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_stepover_mm: Option<f64>,
     },
     /// Given XY curves, followed on the surface (tool tip on the offset
     /// surface; the curves are not offset by the tool radius).
@@ -222,6 +229,339 @@ pub(crate) fn radial(
             }
         })
         .collect()
+}
+
+/// The ratio of the radii the spokes of `radial_bounded` start and end on:
+/// a spoke runs at most this many times farther in than it needs.
+const RADIAL_LADDER: f64 = 1.189_207_115_002_721;
+
+/// How far apart, at most, `radial_bounded` halves the angle between two
+/// spokes: 2^16 spokes in place of one. A wedge that needs more has a
+/// surface too steep across the spokes for them.
+const RADIAL_HALVINGS: usize = 16;
+
+/// Spokes as XY polylines, and what was made of them.
+type Spokes = (Vec<Vec<[f64; 2]>>, RadialSpokes);
+
+/// A wedge still to look at (`radial_bounded`): its two angles, the runs of
+/// rings its middle spoke could be wanted on, and how often it was halved.
+type Wedge = (f64, f64, Vec<(usize, usize)>, usize);
+
+/// What `radial_bounded` made.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RadialSpokes {
+    /// The spokes of the angular step, from the inner to the outer radius.
+    pub base: usize,
+    /// The shorter spokes added between them.
+    pub added: usize,
+    /// The most a wedge was halved.
+    pub halvings: usize,
+}
+
+/// Radial spokes no farther apart than `max_gap` along the surface (#41).
+///
+/// The spokes of `step_rad` run from `inner` to `outer`, as `radial` gives
+/// them. Two neighbours an angle `w` apart are `rho w` apart in plan at
+/// radius `rho`, and along the surface that over the cosine of its slope
+/// across the spokes there (the direction from one spoke to the next: the
+/// tangent of the circle). Where that is more than `max_gap`, a spoke is
+/// added half way between them, over just those radii, and the two halves
+/// are treated the same way.
+///
+/// The slope is taken from the part's facets, never under-estimated: over
+/// rings a `max_gap` wide, a wedge's cosine in a ring is the least of the
+/// facets that reach the ring and the wedge, each grown by `reach` (the
+/// cutter's radius: the ball's contact lies within it of the spoke), with
+/// the facet's slope across the spokes taken at the angle of the wedge
+/// where it is greatest. A ring's gap is taken at its outer radius.
+///
+/// So neighbouring spokes are nowhere more than `max_gap` apart along the
+/// surface, and an added spoke starts where its neighbours are between
+/// half of that and all of it apart (to within a ring): spokes are not
+/// crowded where few are needed. With `alternate` the spokes are one
+/// path, cut band by band of the radius; without it each runs outward on
+/// its own. A facet so steep across the spokes that
+/// a wedge would be halved more than `RADIAL_HALVINGS` times is refused.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn radial_bounded(
+    center: [f64; 2],
+    inner: f64,
+    outer: f64,
+    step_rad: f64,
+    start_rad: f64,
+    alternate: bool,
+    max_gap: f64,
+    triangles: &[[[f64; 3]; 3]],
+    reach: f64,
+    cancel: &impl crate::stock::CancelSignal,
+) -> Result<Spokes, String> {
+    let cancelled = || -> Result<(), String> {
+        if cancel.is_cancelled() {
+            return Err("radial planning cancelled".into());
+        }
+        Ok(())
+    };
+    let base = (TAU / step_rad - 1e-9).ceil().max(1.) as usize;
+    let step = TAU / base as f64;
+    // Rings: a max_gap wide, or wider where that would be more than 4096.
+    let rings = (((outer - inner) / max_gap).ceil() as usize).clamp(1, 4096);
+    let width = (outer - inner) / rings as f64;
+    // Per ring, the facets that reach it: the angles they span (from, span)
+    // and their unit normal. A facet over or within `reach` of the centre
+    // spans every angle.
+    crate::resources::check_memory(triangles.len() as u128 * 48, "radial spoke slopes")?;
+    let mut facets: Vec<Vec<(f64, f64, [f64; 3])>> = vec![vec![]; rings];
+    for (k, tri) in triangles.iter().enumerate() {
+        if k % 4096 == 0 {
+            cancelled()?;
+        }
+        let [a, b, c] = *tri;
+        let (u, v) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        // A facet that faces sideways or down has no area the ball rests
+        // on from above (as for the slope-aware rows of a raster).
+        if l == 0. || n[2] <= 0. {
+            continue;
+        }
+        let n = [n[0] / l, n[1] / l, n[2] / l];
+        let xy = [a, b, c].map(|p| [p[0] - center[0], p[1] - center[1]]);
+        let far = xy.iter().map(|p| p[0].hypot(p[1])).fold(0., f64::max);
+        // The least distance from the centre to the facet in plan: 0 when
+        // the centre is in it.
+        let side = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - p[1] * q[0];
+        let signs = [side(xy[0], xy[1]), side(xy[1], xy[2]), side(xy[2], xy[0])];
+        let holds = signs.iter().all(|&s| s >= 0.) || signs.iter().all(|&s| s <= 0.);
+        let near = if holds {
+            0.
+        } else {
+            (0..3)
+                .map(|i| {
+                    let (p, q) = (xy[i], xy[(i + 1) % 3]);
+                    let d = [q[0] - p[0], q[1] - p[1]];
+                    let ll = d[0] * d[0] + d[1] * d[1];
+                    let t = if ll > 0. {
+                        (-(p[0] * d[0] + p[1] * d[1]) / ll).clamp(0., 1.)
+                    } else {
+                        0.
+                    };
+                    (p[0] + t * d[0]).hypot(p[1] + t * d[1])
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let (from, span) = if near <= reach {
+            (0., TAU)
+        } else {
+            // The facet does not hold the centre: its corners' angles lie
+            // within half a turn of the first one's.
+            let first = xy[0][1].atan2(xy[0][0]);
+            let (mut lo, mut hi) = (0f64, 0f64);
+            for p in &xy[1..] {
+                let mut d = p[1].atan2(p[0]) - first;
+                if d > PI {
+                    d -= TAU;
+                } else if d < -PI {
+                    d += TAU;
+                }
+                lo = lo.min(d);
+                hi = hi.max(d);
+            }
+            let halo = (reach / near).min(1.).asin();
+            (first + lo - halo, (hi - lo + 2. * halo).min(TAU))
+        };
+        let k0 = (((near - reach - inner) / width).floor().max(0.)) as usize;
+        let k1 = ((far + reach - inner) / width).floor();
+        if k1 < 0. {
+            continue;
+        }
+        for ring in facets
+            .iter_mut()
+            .take((k1 as usize + 1).min(rings))
+            .skip(k0)
+        {
+            ring.push((from, span, n));
+        }
+    }
+    // The least cosine of the slope across the spokes over a wedge in a ring.
+    let cosine = |a: f64, b: f64, ring: usize| -> f64 {
+        let mut least = 1f64;
+        for &(from, span, n) in &facets[ring] {
+            // Whether [from, from + span] meets [a, b], whatever turn each
+            // is written in.
+            let d = (a - from).rem_euclid(TAU);
+            if span < TAU && d > span && d + (b - a) < TAU {
+                continue;
+            }
+            // The normal's part across the spokes at angle t is
+            // -nx sin t + ny cos t = A cos(t - phi); greatest in size over
+            // [a, b] at an end, or A where the wedge holds phi or phi + pi.
+            let amplitude = n[0].hypot(n[1]);
+            let phi = (-n[0]).atan2(n[1]);
+            let d = (phi - a).rem_euclid(PI);
+            let across = if d <= b - a {
+                amplitude
+            } else {
+                amplitude * (a - phi).cos().abs().max((b - a + a - phi).cos().abs())
+            };
+            least = least.min(n[2] / n[2].hypot(across));
+        }
+        least
+    };
+    // (angle, from radius, to radius)
+    let mut pieces: Vec<(f64, f64, f64)> = vec![];
+    let mut made = RadialSpokes {
+        base,
+        ..Default::default()
+    };
+    // Wedges still to look at: its two angles, the rings its middle spoke
+    // could be wanted on (those both its sides run on), how often halved.
+    let mut stack: Vec<Wedge> = (0..base)
+        .rev()
+        .map(|k| {
+            let a = start_rad + k as f64 * step;
+            (a, a + step, vec![(0, rings)], 0)
+        })
+        .collect();
+    for k in 0..base {
+        pieces.push((start_rad + k as f64 * step, inner, outer));
+    }
+    while let Some((a, b, runs, depth)) = stack.pop() {
+        cancelled()?;
+        let mut wanted: Vec<(usize, usize)> = vec![];
+        for &(k0, k1) in &runs {
+            for ring in k0..k1 {
+                let radius = inner + (ring + 1) as f64 * width;
+                if radius * (b - a) > max_gap * cosine(a, b, ring) {
+                    match wanted.last_mut() {
+                        Some(last) if last.1 == ring => last.1 = ring + 1,
+                        _ => wanted.push((ring, ring + 1)),
+                    }
+                }
+            }
+        }
+        if wanted.is_empty() {
+            continue;
+        }
+        if depth == RADIAL_HALVINGS {
+            return Err(format!(
+                "radial finishing: the surface is too steep across the spokes near {:.3} degrees for max_stepover_mm {max_gap} (a spoke every {:.2e} degrees would still be too far apart along it); finish that area with a waterline or steep-and-shallow pass, or bound the slope with slope_to_deg",
+                (0.5 * (a + b)).to_degrees().rem_euclid(360.),
+                (b - a).to_degrees() / 2.
+            ));
+        }
+        let middle = 0.5 * (a + b);
+        for &(k0, k1) in &wanted {
+            pieces.push((
+                middle,
+                inner + k0 as f64 * width,
+                (inner + k1 as f64 * width).min(outer),
+            ));
+        }
+        made.added += wanted.len();
+        made.halvings = made.halvings.max(depth + 1);
+        crate::resources::check_memory(pieces.len() as u128 * 64, "radial spokes")?;
+        stack.push((middle, b, wanted.clone(), depth + 1));
+        stack.push((a, middle, wanted, depth + 1));
+    }
+    pieces.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let ends = |&(angle, r0, r1): &(f64, f64, f64)| {
+        let (s, c) = metallic::sincos(angle);
+        (
+            [center[0] + r0 * c, center[1] + r0 * s],
+            [center[0] + r1 * c, center[1] + r1 * s],
+        )
+    };
+    if !alternate {
+        // Every spoke on its own, outward.
+        let spokes = pieces
+            .iter()
+            .map(|piece| {
+                let (a, b) = ends(piece);
+                vec![a, b]
+            })
+            .collect();
+        return Ok((spokes, made));
+    }
+    // One path, in bands: the radii are cut into bands whose ends are a
+    // ladder of radii in a fixed ratio (`RADIAL_LADDER`), every spoke is
+    // made to start and end on the ladder (starting lower and ending higher
+    // than it needs: more spoke, never less), and each band is cut out along
+    // one of its spokes, across to the next at the band's outer end, in
+    // along it, across at its inner end, and so on round, the next band
+    // back the other way. The crossings are between neighbours, so no
+    // longer than the bound; the spokes each on their own would be a
+    // retract, a rapid and a plunge apiece, and joined end to end across
+    // their different lengths they cut twice their own length (measured).
+    let mut ladder = vec![inner];
+    let mut rung = if inner > 0. {
+        inner
+    } else {
+        max_gap.min(outer)
+    };
+    while rung < outer {
+        if rung > inner {
+            ladder.push(rung);
+        }
+        rung *= RADIAL_LADDER;
+    }
+    ladder.push(outer);
+    let low = |r: f64| ladder.partition_point(|&l| l <= r + 1e-12 * outer).max(1) - 1;
+    let high = |r: f64| {
+        ladder
+            .partition_point(|&l| l < r - 1e-12 * outer)
+            .min(ladder.len() - 1)
+    };
+    // Per band, the angles of the spokes that run through it, in order.
+    let mut bands: Vec<Vec<f64>> = vec![vec![]; ladder.len() - 1];
+    for &(angle, r0, r1) in &pieces {
+        for band in bands.iter_mut().take(high(r1)).skip(low(r0)) {
+            if band.last() != Some(&angle) {
+                band.push(angle);
+            }
+        }
+    }
+    let mut path: Vec<[f64; 2]> = vec![];
+    let mut forward = true;
+    for (j, angles) in bands.iter().enumerate() {
+        cancelled()?;
+        if angles.is_empty() {
+            continue;
+        }
+        crate::resources::check_memory(
+            (path.len() + 2 * angles.len()) as u128 * 16,
+            "radial spokes",
+        )?;
+        let (r0, r1) = (ladder[j], ladder[j + 1]);
+        let order: Box<dyn Iterator<Item = &f64>> = if forward {
+            Box::new(angles.iter())
+        } else {
+            Box::new(angles.iter().rev())
+        };
+        // Out first where the path is at this band's inner end (or starts),
+        // in first where it is at its outer end.
+        let mut out = path.last().is_none_or(|p| {
+            let rho = (p[0] - center[0]).hypot(p[1] - center[1]);
+            (rho - r0).abs() <= (rho - r1).abs()
+        });
+        for &angle in order {
+            let (a, b) = ends(&(angle, r0, r1));
+            for p in if out { [a, b] } else { [b, a] } {
+                if path.last() != Some(&p) {
+                    path.push(p);
+                }
+            }
+            out = !out;
+        }
+        forward = !forward;
+    }
+    Ok((vec![path], made))
 }
 
 /// Flatten one path to XY vertices; arcs within `sagitta`.
@@ -531,6 +871,160 @@ mod tests {
         assert_eq!(
             passes,
             vec![vec![[2., 0.], [8., 0.]], vec![[8., 2.], [2., 2.]]]
+        );
+    }
+
+    /// A plane through the origin rising `slope` (radians) along +Y, as
+    /// two triangles over +-100 mm.
+    fn sloping_plane(slope: f64) -> Vec<[[f64; 3]; 3]> {
+        let z = |y: f64| y * slope.tan();
+        let p = |x: f64, y: f64| [x, y, z(y)];
+        vec![
+            [p(-100., -100.), p(100., -100.), p(100., 100.)],
+            [p(-100., -100.), p(100., 100.), p(-100., 100.)],
+        ]
+    }
+
+    /// For spokes each on their own (not alternated): at each of a set of
+    /// radii, the angles of the spokes that run there, in order.
+    fn at_radius(spokes: &[Vec<[f64; 2]>], radius: f64) -> Vec<f64> {
+        let mut angles: Vec<f64> = spokes
+            .iter()
+            .filter(|s| s[0][0].hypot(s[0][1]) <= radius && s[1][0].hypot(s[1][1]) >= radius)
+            .map(|s| s[1][1].atan2(s[1][0]).rem_euclid(TAU))
+            .collect();
+        angles.sort_by(f64::total_cmp);
+        angles
+    }
+
+    #[test]
+    fn bounded_spokes_are_no_farther_apart_than_asked_and_not_crowded() {
+        let never = || false;
+        for slope_deg in [0f64, 30., 60.] {
+            let slope = slope_deg.to_radians();
+            let plane = sloping_plane(slope);
+            let (spokes, made) = radial_bounded(
+                [0., 0.],
+                0.,
+                40.,
+                (60f64).to_radians(),
+                0.1,
+                false,
+                0.5,
+                &plane,
+                3.,
+                &never,
+            )
+            .unwrap();
+            assert_eq!(made.base, 6);
+            assert_eq!(spokes.len(), made.base + made.added);
+            assert!(made.added > 300, "{made:?}");
+            let mut widest = 0f64;
+            let mut narrowest = f64::INFINITY;
+            for k in 1..400 {
+                let radius = 0.1 * k as f64;
+                let angles = at_radius(&spokes, radius);
+                for i in 0..angles.len() {
+                    let (a, b) = (angles[i], angles[(i + 1) % angles.len()]);
+                    let b = if b <= a { b + TAU } else { b };
+                    // The distance along the plane between the two spokes'
+                    // points at this radius: across the spokes the plane
+                    // rises with the points' Y.
+                    let (p, q) = (
+                        [radius * a.cos(), radius * a.sin()],
+                        [radius * b.cos(), radius * b.sin()],
+                    );
+                    let gap = (q[0] - p[0])
+                        .hypot(q[1] - p[1])
+                        .hypot((q[1] - p[1]) * slope.tan());
+                    widest = widest.max(gap);
+                    // Beyond where the six spokes alone are near enough.
+                    if radius > 2. {
+                        narrowest = narrowest.min(gap);
+                    }
+                }
+            }
+            // Never more than the bound. And not crowded: a spoke is added
+            // where its neighbours would be more than the bound apart, so
+            // half of it apart is the least on the flat; on the slope the
+            // steepest angle of a wedge stands for all of it, and a ring
+            // is decided at its outer radius, which is where the rest of
+            // the margin to 0.12 goes.
+            assert!(widest <= 0.5 + 1e-9, "{slope_deg}: {widest}");
+            assert!(narrowest >= 0.12, "{slope_deg}: {narrowest}");
+        }
+    }
+
+    #[test]
+    fn bounded_spokes_alternated_are_one_path_little_longer_than_the_spokes() {
+        let never = || false;
+        let plane = sloping_plane(0.);
+        let args = ([0., 0.], 0., 40., (60f64).to_radians(), 0.1);
+        let (apart, made) = radial_bounded(
+            args.0, args.1, args.2, args.3, args.4, false, 0.5, &plane, 3., &never,
+        )
+        .unwrap();
+        let (joined, same) = radial_bounded(
+            args.0, args.1, args.2, args.3, args.4, true, 0.5, &plane, 3., &never,
+        )
+        .unwrap();
+        assert_eq!(made, same);
+        assert_eq!(joined.len(), 1);
+        let length = |path: &[[f64; 2]]| -> f64 {
+            path.windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum()
+        };
+        let spokes: f64 = apart.iter().map(|s| length(s)).sum();
+        let path = length(&joined[0]);
+        // Every spoke is in the path (it is at least as long), and the
+        // crossings and the ladder add under a third (measured: 23%).
+        assert!(path >= spokes && path < 1.33 * spokes, "{spokes} {path}");
+        // No step of the path is longer than a band, and none leaves the
+        // disk.
+        for w in joined[0].windows(2) {
+            assert!(
+                (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])
+                    <= 40. * (1. - 1. / RADIAL_LADDER) + 1e-9
+            );
+            assert!(w[1][0].hypot(w[1][1]) <= 40. + 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_surface_too_steep_across_the_spokes_is_refused_by_name() {
+        let never = || false;
+        let wall = sloping_plane(89.9999f64.to_radians());
+        let refusal = radial_bounded(
+            [0., 0.],
+            1.,
+            40.,
+            (60f64).to_radians(),
+            0.,
+            false,
+            0.5,
+            &wall,
+            3.,
+            &never,
+        )
+        .unwrap_err();
+        assert!(refusal.contains("too steep across the spokes"), "{refusal}");
+        assert!(refusal.contains("max_stepover_mm 0.5"), "{refusal}");
+        // And cancelling stops it.
+        assert!(
+            radial_bounded(
+                [0., 0.],
+                0.,
+                40.,
+                1.,
+                0.,
+                true,
+                0.5,
+                &sloping_plane(0.),
+                3.,
+                &|| true
+            )
+            .is_err()
         );
     }
 

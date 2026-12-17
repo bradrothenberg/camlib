@@ -1122,6 +1122,7 @@ fn pass_angle_is_refused_off_the_raster_and_against_axis_y() {
         outer_radius_mm: None,
         start_angle_deg: 0.,
         alternate: false,
+        max_stepover_mm: None,
     };
     let error = refused(op);
     assert!(error.contains("raster pattern only"), "{error}");
@@ -1176,6 +1177,7 @@ fn scallop_height_sets_the_stepover_that_leaves_it() {
         outer_radius_mm: None,
         start_angle_deg: 0.,
         alternate: false,
+        max_stepover_mm: None,
     };
     assert!(refused(radial, &m.tools).contains("does not use"));
     let mut flat = m.tools.clone();
