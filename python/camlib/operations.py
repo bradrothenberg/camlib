@@ -243,6 +243,8 @@ def _pattern_dict(op, kind, pattern_fields):
         pattern.pop("outer_radius_mm")
     if pattern.get("max_stepover_mm", 0) is None:
         pattern.pop("max_stepover_mm")
+    if result.get("slope_aware_stepover") is False:
+        result.pop("slope_aware_stepover")
     result.update(
         kind="parallel",
         pattern={"kind": kind, **pattern},
@@ -641,6 +643,10 @@ class Spiral:
 
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
+    # Turns no farther apart than stepover_mm measured along the surface (#40): the pitch is made tighter where the
+    # surface slopes along the spiral's radius, so the scallop is even on a dome. False: stepover_mm apart in plan.
+    slope_aware_stepover: bool = field(default=False, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(

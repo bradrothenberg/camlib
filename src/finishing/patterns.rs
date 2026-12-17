@@ -231,85 +231,34 @@ pub(crate) fn radial(
         .collect()
 }
 
-/// The ratio of the radii the spokes of `radial_bounded` start and end on:
-/// a spoke runs at most this many times farther in than it needs.
-const RADIAL_LADDER: f64 = 1.189_207_115_002_721;
+/// A facet as the patterns about a centre see it: the angles it spans from
+/// the centre (from, span) and its unit normal.
+type PolarFacet = (f64, f64, [f64; 3]);
 
-/// How far apart, at most, `radial_bounded` halves the angle between two
-/// spokes: 2^16 spokes in place of one. A wedge that needs more has a
-/// surface too steep across the spokes for them.
-const RADIAL_HALVINGS: usize = 16;
-
-/// Spokes as XY polylines, and what was made of them.
-type Spokes = (Vec<Vec<[f64; 2]>>, RadialSpokes);
-
-/// A wedge still to look at (`radial_bounded`): its two angles, the runs of
-/// rings its middle spoke could be wanted on, and how often it was halved.
-type Wedge = (f64, f64, Vec<(usize, usize)>, usize);
-
-/// What `radial_bounded` made.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct RadialSpokes {
-    /// The spokes of the angular step, from the inner to the outer radius.
-    pub base: usize,
-    /// The shorter spokes added between them.
-    pub added: usize,
-    /// The most a wedge was halved.
-    pub halvings: usize,
-}
-
-/// Radial spokes no farther apart than `max_gap` along the surface (#41).
-///
-/// The spokes of `step_rad` run from `inner` to `outer`, as `radial` gives
-/// them. Two neighbours an angle `w` apart are `rho w` apart in plan at
-/// radius `rho`, and along the surface that over the cosine of its slope
-/// across the spokes there (the direction from one spoke to the next: the
-/// tangent of the circle). Where that is more than `max_gap`, a spoke is
-/// added half way between them, over just those radii, and the two halves
-/// are treated the same way.
-///
-/// The slope is taken from the part's facets, never under-estimated: over
-/// rings a `max_gap` wide, a wedge's cosine in a ring is the least of the
-/// facets that reach the ring and the wedge, each grown by `reach` (the
-/// cutter's radius: the ball's contact lies within it of the spoke), with
-/// the facet's slope across the spokes taken at the angle of the wedge
-/// where it is greatest. A ring's gap is taken at its outer radius.
-///
-/// So neighbouring spokes are nowhere more than `max_gap` apart along the
-/// surface, and an added spoke starts where its neighbours are between
-/// half of that and all of it apart (to within a ring): spokes are not
-/// crowded where few are needed. With `alternate` the spokes are one
-/// path, cut band by band of the radius; without it each runs outward on
-/// its own. A facet so steep across the spokes that
-/// a wedge would be halved more than `RADIAL_HALVINGS` times is refused.
+/// The upward facets of `triangles` by the rings about `center` they reach
+/// (`rings` of `width` from `inner`), each grown by `reach`: the cutter's
+/// radius, as the ball's contact lies within it of the cutter's axis.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn radial_bounded(
+fn polar_facets(
     center: [f64; 2],
     inner: f64,
-    outer: f64,
-    step_rad: f64,
-    start_rad: f64,
-    alternate: bool,
-    max_gap: f64,
+    width: f64,
+    rings: usize,
     triangles: &[[[f64; 3]; 3]],
     reach: f64,
+    what: &str,
     cancel: &impl crate::stock::CancelSignal,
-) -> Result<Spokes, String> {
+) -> Result<Vec<Vec<PolarFacet>>, String> {
     let cancelled = || -> Result<(), String> {
         if cancel.is_cancelled() {
-            return Err("radial planning cancelled".into());
+            return Err(format!("{what} cancelled"));
         }
         Ok(())
     };
-    let base = (TAU / step_rad - 1e-9).ceil().max(1.) as usize;
-    let step = TAU / base as f64;
-    // Rings: a max_gap wide, or wider where that would be more than 4096.
-    let rings = (((outer - inner) / max_gap).ceil() as usize).clamp(1, 4096);
-    let width = (outer - inner) / rings as f64;
     // Per ring, the facets that reach it: the angles they span (from, span)
     // and their unit normal. A facet over or within `reach` of the centre
     // spans every angle.
-    crate::resources::check_memory(triangles.len() as u128 * 48, "radial spoke slopes")?;
+    crate::resources::check_memory(triangles.len() as u128 * 48, what)?;
     let mut facets: Vec<Vec<(f64, f64, [f64; 3])>> = vec![vec![]; rings];
     for (k, tri) in triangles.iter().enumerate() {
         if k % 4096 == 0 {
@@ -389,6 +338,206 @@ pub(crate) fn radial_bounded(
             ring.push((from, span, n));
         }
     }
+    Ok(facets)
+}
+
+/// A spiral whose turns are no farther apart than `pitch` along the
+/// surface (#40): `spiral`, with the pitch at each radius the given one
+/// times the least cosine of the surface's slope along the radius there
+/// (the direction from one turn to the next).
+///
+/// The slope is taken from the part's facets and never under-estimated:
+/// over rings a `pitch` wide, a ring's cosine is the least of the facets
+/// that reach it, each grown by `reach` (the cutter's radius), with the
+/// facet's slope along the radius taken at the angle it is greatest over
+/// the angles the facet spans. The pitch at a radius uses the least cosine
+/// of its ring and the rings either side, so every part of the way from
+/// one turn to the next (at most a `pitch`, so at most two rings) was
+/// advanced at no more than the least cosine of the rings it crosses.
+///
+/// Returns the points and the least pitch used. A surface so steep along
+/// the radius that the pitch falls to `guard` is refused.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spiral_sloped(
+    center: [f64; 2],
+    inner: f64,
+    outer: f64,
+    pitch: f64,
+    outward: bool,
+    clockwise: bool,
+    sagitta: f64,
+    triangles: &[[[f64; 3]; 3]],
+    reach: f64,
+    guard: f64,
+    cancel: &impl crate::stock::CancelSignal,
+) -> Result<(Vec<[f64; 2]>, f64), String> {
+    let rings = (((outer - inner) / pitch).ceil() as usize).clamp(1, 4096);
+    let width = (outer - inner) / rings as f64;
+    let facets = polar_facets(
+        center,
+        inner,
+        width,
+        rings,
+        triangles,
+        reach,
+        "spiral slopes",
+        cancel,
+    )?;
+    let cosines: Vec<f64> = facets
+        .iter()
+        .map(|ring| {
+            ring.iter().fold(1f64, |least, &(from, span, n)| {
+                // The normal's part along the radius at angle t is
+                // nx cos t + ny sin t = A cos(t - phi); greatest in size
+                // over the facet's angles at an end, or A where they hold
+                // phi or phi + pi.
+                let amplitude = n[0].hypot(n[1]);
+                let phi = n[1].atan2(n[0]);
+                let along = if span >= TAU || (phi - from).rem_euclid(PI) <= span {
+                    amplitude
+                } else {
+                    amplitude
+                        * (from - phi)
+                            .cos()
+                            .abs()
+                            .max((from + span - phi).cos().abs())
+                };
+                least.min(n[2] / n[2].hypot(along))
+            })
+        })
+        .collect();
+    let pitch_at = |r: f64| {
+        let k = (((r - inner) / width).floor().max(0.) as usize).min(rings - 1);
+        let least = cosines[k.saturating_sub(1)..=(k + 1).min(rings - 1)]
+            .iter()
+            .fold(1f64, |m, &c| m.min(c));
+        pitch * least
+    };
+    let least = cosines.iter().fold(1f64, |m, &c| m.min(c)) * pitch;
+    if least.is_nan() || least <= guard {
+        return Err(format!(
+            "slope-aware spiral stepover falls below the planning tolerance (the surface is too steep along the spiral's radius: a pitch of {least:.2e} mm); finish that area with a waterline or steep-and-shallow pass, or bound the slope with slope_to_deg"
+        ));
+    }
+    // No more points than the tightest pitch all the way would take.
+    let max_points = (TAU * (outer - inner) / least / arc_step(outer, sagitta)).ceil() + 2.;
+    check_points(max_points, "spiral pattern")?;
+    let max_points = max_points as usize;
+    let sign = if clockwise { -1. } else { 1. };
+    let point = |r: f64, theta: f64| {
+        let (sin, cos) = metallic::sincos(sign * theta);
+        [center[0] + r * cos, center[1] + r * sin]
+    };
+    let mut points = vec![];
+    let (mut r, mut theta) = (inner, 0f64);
+    push_spiral_point(&mut points, point(r, theta), max_points)?;
+    while r < outer {
+        if points.len() % 4096 == 0 && cancel.is_cancelled() {
+            return Err("spiral planning cancelled".into());
+        }
+        let step = arc_step(r, sagitta);
+        let advance = pitch_at(r) * step / TAU;
+        if r + advance >= outer {
+            // The last stretch ends on the outer radius.
+            theta += step * (outer - r) / advance;
+            r = outer;
+        } else {
+            theta += step;
+            r += advance;
+        }
+        push_spiral_point(&mut points, point(r, theta), max_points)?;
+    }
+    if !outward {
+        points.reverse();
+    }
+    Ok((points, least))
+}
+
+/// The ratio of the radii the spokes of `radial_bounded` start and end on:
+/// a spoke runs at most this many times farther in than it needs.
+const RADIAL_LADDER: f64 = 1.189_207_115_002_721;
+
+/// How far apart, at most, `radial_bounded` halves the angle between two
+/// spokes: 2^16 spokes in place of one. A wedge that needs more has a
+/// surface too steep across the spokes for them.
+const RADIAL_HALVINGS: usize = 16;
+
+/// Spokes as XY polylines, and what was made of them.
+type Spokes = (Vec<Vec<[f64; 2]>>, RadialSpokes);
+
+/// A wedge still to look at (`radial_bounded`): its two angles, the runs of
+/// rings its middle spoke could be wanted on, and how often it was halved.
+type Wedge = (f64, f64, Vec<(usize, usize)>, usize);
+
+/// What `radial_bounded` made.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RadialSpokes {
+    /// The spokes of the angular step, from the inner to the outer radius.
+    pub base: usize,
+    /// The shorter spokes added between them.
+    pub added: usize,
+    /// The most a wedge was halved.
+    pub halvings: usize,
+}
+
+/// Radial spokes no farther apart than `max_gap` along the surface (#41).
+///
+/// The spokes of `step_rad` run from `inner` to `outer`, as `radial` gives
+/// them. Two neighbours an angle `w` apart are `rho w` apart in plan at
+/// radius `rho`, and along the surface that over the cosine of its slope
+/// across the spokes there (the direction from one spoke to the next: the
+/// tangent of the circle). Where that is more than `max_gap`, a spoke is
+/// added half way between them, over just those radii, and the two halves
+/// are treated the same way.
+///
+/// The slope is taken from the part's facets, never under-estimated: over
+/// rings a `max_gap` wide, a wedge's cosine in a ring is the least of the
+/// facets that reach the ring and the wedge, each grown by `reach` (the
+/// cutter's radius: the ball's contact lies within it of the spoke), with
+/// the facet's slope across the spokes taken at the angle of the wedge
+/// where it is greatest. A ring's gap is taken at its outer radius.
+///
+/// So neighbouring spokes are nowhere more than `max_gap` apart along the
+/// surface, and an added spoke starts where its neighbours are between
+/// half of that and all of it apart (to within a ring): spokes are not
+/// crowded where few are needed. With `alternate` the spokes are one
+/// path, cut band by band of the radius; without it each runs outward on
+/// its own. A facet so steep across the spokes that
+/// a wedge would be halved more than `RADIAL_HALVINGS` times is refused.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn radial_bounded(
+    center: [f64; 2],
+    inner: f64,
+    outer: f64,
+    step_rad: f64,
+    start_rad: f64,
+    alternate: bool,
+    max_gap: f64,
+    triangles: &[[[f64; 3]; 3]],
+    reach: f64,
+    cancel: &impl crate::stock::CancelSignal,
+) -> Result<Spokes, String> {
+    let cancelled = || -> Result<(), String> {
+        if cancel.is_cancelled() {
+            return Err("radial planning cancelled".into());
+        }
+        Ok(())
+    };
+    let base = (TAU / step_rad - 1e-9).ceil().max(1.) as usize;
+    let step = TAU / base as f64;
+    // Rings: a max_gap wide, or wider where that would be more than 4096.
+    let rings = (((outer - inner) / max_gap).ceil() as usize).clamp(1, 4096);
+    let width = (outer - inner) / rings as f64;
+    let facets = polar_facets(
+        center,
+        inner,
+        width,
+        rings,
+        triangles,
+        reach,
+        "radial spoke slopes",
+        cancel,
+    )?;
     // The least cosine of the slope across the spokes over a wedge in a ring.
     let cosine = |a: f64, b: f64, ring: usize| -> f64 {
         let mut least = 1f64;
@@ -1022,6 +1171,141 @@ mod tests {
                 0.5,
                 &sloping_plane(0.),
                 3.,
+                &|| true
+            )
+            .is_err()
+        );
+    }
+
+    /// A cone about the Z axis, its apex up at the origin's height `top`,
+    /// falling `slope` (radians) all round, as a fan of `n` triangles out to
+    /// radius 60.
+    fn cone(slope: f64, n: usize) -> Vec<[[f64; 3]; 3]> {
+        let rim = |k: usize| {
+            let a = TAU * (k % n) as f64 / n as f64;
+            [60. * a.cos(), 60. * a.sin(), 100. - 60. * slope.tan()]
+        };
+        (0..n)
+            .map(|k| [[0., 0., 100.], rim(k), rim(k + 1)])
+            .collect()
+    }
+
+    #[test]
+    fn a_sloped_spiral_keeps_its_turns_the_pitch_apart_along_the_surface() {
+        let never = || false;
+        for slope_deg in [0f64, 30., 60.] {
+            let slope = slope_deg.to_radians();
+            let (points, least) = spiral_sloped(
+                [0., 0.],
+                5.,
+                40.,
+                0.5,
+                true,
+                false,
+                0.001,
+                &cone(slope, 720),
+                3.,
+                1e-9,
+                &never,
+            )
+            .unwrap();
+            // The pitch in plan is the pitch along the cone times the
+            // cosine of its slope, everywhere here (the facets' own slope
+            // is a little less than the cone's, by their chords).
+            assert!(
+                (least - 0.5 * slope.cos()).abs() < 2e-4,
+                "{slope_deg}: {least}"
+            );
+            assert_eq!(points[0], [5., 0.]);
+            let last = points[points.len() - 1];
+            assert!((last[0].hypot(last[1]) - 40.).abs() < 1e-9);
+            // From each point, the radius a turn later: the radius where
+            // the path next crosses the same ray. Along the cone that
+            // distance over the slope's cosine is the pitch, never more.
+            let radius: Vec<f64> = points.iter().map(|p| p[0].hypot(p[1])).collect();
+            let mut angle = 0f64;
+            let mut turned = vec![0f64];
+            for w in points.windows(2) {
+                let d = (w[0][0] * w[1][1] - w[0][1] * w[1][0])
+                    .atan2(w[0][0] * w[1][0] + w[0][1] * w[1][1]);
+                angle += d;
+                turned.push(angle);
+            }
+            let mut j = 0;
+            let (mut widest, mut narrowest) = (0f64, f64::INFINITY);
+            for i in 0..points.len() {
+                while j < points.len() && turned[j] < turned[i] + TAU {
+                    j += 1;
+                }
+                if j == points.len() {
+                    break;
+                }
+                // Between j - 1 and j the path passes a whole turn on.
+                let t = (turned[i] + TAU - turned[j - 1]) / (turned[j] - turned[j - 1]);
+                let next = radius[j - 1] + t * (radius[j] - radius[j - 1]);
+                let gap = (next - radius[i]) / slope.cos();
+                widest = widest.max(gap);
+                narrowest = narrowest.min(gap);
+            }
+            assert!(widest <= 0.5 + 1e-6, "{slope_deg}: {widest}");
+            assert!(narrowest >= 0.5 - 1e-3, "{slope_deg}: {narrowest}");
+        }
+    }
+
+    #[test]
+    fn a_sloped_spiral_on_a_flat_is_the_plain_spiral_and_a_wall_is_refused() {
+        let never = || false;
+        let flat = sloping_plane(0.);
+        let (sloped, least) = spiral_sloped(
+            [1., 2.],
+            0.,
+            20.,
+            0.75,
+            false,
+            true,
+            0.002,
+            &flat,
+            2.,
+            1e-9,
+            &never,
+        )
+        .unwrap();
+        let plain = spiral([1., 2.], 0., 20., 0.75, false, true, 0.002).unwrap();
+        assert_eq!(least, 0.75);
+        assert_eq!(sloped.len(), plain.len());
+        for (p, q) in sloped.iter().zip(&plain) {
+            assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 1e-9, "{p:?} {q:?}");
+        }
+        let refusal = spiral_sloped(
+            [0., 0.],
+            5.,
+            40.,
+            0.5,
+            true,
+            false,
+            0.001,
+            &cone(89.999_999_9f64.to_radians(), 90),
+            3.,
+            1e-5,
+            &never,
+        )
+        .unwrap_err();
+        assert!(
+            refusal.contains("too steep along the spiral's radius"),
+            "{refusal}"
+        );
+        assert!(
+            spiral_sloped(
+                [0., 0.],
+                0.,
+                20.,
+                0.75,
+                true,
+                false,
+                0.002,
+                &flat,
+                2.,
+                1e-9,
                 &|| true
             )
             .is_err()

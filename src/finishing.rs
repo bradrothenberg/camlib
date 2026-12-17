@@ -142,6 +142,10 @@ pub(crate) fn rounded_chord(
     .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
+/// The pattern's passes, the widest spacing of radial spokes, what a
+/// bounded radial pattern added and a slope-aware spiral's least pitch.
+type PatternPasses = (Vec<Pass>, f64, Option<patterns::RadialSpokes>, Option<f64>);
+
 fn raster_coordinate(
     spec: &StockSpec,
     radius: f64,
@@ -1004,6 +1008,12 @@ pub struct ParallelReport {
     pub triangles: usize,
     pub rows: usize,
     pub row_pitch_mm: f64,
+    /// Spiral with `slope_aware_stepover` (#40): the least pitch of its
+    /// turns in plan (the stepover times the least cosine of the surface's
+    /// slope along the radius). `row_pitch_mm` is the stepover along the
+    /// surface.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spiral_least_pitch_mm: Option<f64>,
     /// Radial with `max_stepover_mm` (#41): the shorter spokes added between
     /// those of the angular step, and the most the angle between two was
     /// halved. `row_pitch_mm` is then the bound itself.
@@ -1606,7 +1616,8 @@ impl ParallelPlan {
             return Err("surface target exceeds initial stock top".into());
         }
         let mut limits = slope_limits("parallel finishing", op.slope_from_deg, op.slope_to_deg)?;
-        let (mut passes, spoke_pitch, spokes) = Self::passes(&op, mesh, spec, radius, cancel)?;
+        let (mut passes, spoke_pitch, spokes, spiral_least_pitch) =
+            Self::passes(&op, mesh, spec, radius, cancel)?;
         let axis = if op.axis == TraverseAxis::X { 0 } else { 1 };
         let cross = 1 - axis;
         // The direction the rows step in, and the rounded rectangle's extent
@@ -1644,19 +1655,29 @@ impl ParallelPlan {
         // above its rest on the part offset by the radial stock.
         let axial = op.axial_stock_to_leave_mm.unwrap_or(op.stock_to_leave_mm);
         let raster_coordinates = if op.slope_aware_stepover {
-            if !op.pattern.is_raster() || !matches!(cutter.shape, CutterShape::Ball) {
-                return Err("slope-aware stepover requires a ball-end parallel raster".into());
+            if !(op.pattern.is_raster() || matches!(op.pattern, FinishPattern::Spiral { .. }))
+                || !matches!(cutter.shape, CutterShape::Ball)
+            {
+                return Err(
+                    "slope-aware stepover requires a ball-end parallel raster or spiral".into(),
+                );
             }
-            slope_raster_coordinates(
-                mesh,
-                normal,
-                cross_low,
-                cross_high,
-                op.stepover_mm,
-                inflated,
-                guard,
-                cancel,
-            )?
+            if !op.pattern.is_raster() {
+                // A spiral's pitch is set where its points are made
+                // (`patterns::spiral_sloped`).
+                vec![]
+            } else {
+                slope_raster_coordinates(
+                    mesh,
+                    normal,
+                    cross_low,
+                    cross_high,
+                    op.stepover_mm,
+                    inflated,
+                    guard,
+                    cancel,
+                )?
+            }
         } else {
             vec![]
         };
@@ -2069,6 +2090,7 @@ impl ParallelPlan {
             triangles: mesh.triangles.len(),
             rows,
             row_pitch_mm: pitch,
+            spiral_least_pitch_mm: spiral_least_pitch,
             radial_spokes_added: spokes.map(|s| s.added),
             radial_halvings: spokes.map(|s| s.halvings),
             scallop_height_mm: scallop.map(|(h, _)| h),
@@ -2223,7 +2245,7 @@ impl ParallelPlan {
         spec: &StockSpec,
         radius: f64,
         cancel: &impl CancelSignal,
-    ) -> Result<(Vec<Pass>, f64, Option<patterns::RadialSpokes>), String> {
+    ) -> Result<PatternPasses, String> {
         let lo = [spec.min_mm[0] - radius, spec.min_mm[1] - radius];
         let hi = [spec.max_mm[0] + radius, spec.max_mm[1] + radius];
         // Reserve part of the pattern error for the optional fitted arc.
@@ -2260,6 +2282,7 @@ impl ParallelPlan {
         };
         let mut spoke_pitch = 0.;
         let mut spokes = None;
+        let mut spiral_least_pitch = None;
         let passes = match &op.pattern {
             // Pencil passes need the prepared surface: found in prepare.
             FinishPattern::Raster
@@ -2275,15 +2298,35 @@ impl ParallelPlan {
                 clockwise,
             } => {
                 let outer = radii(center_mm, inner_radius_mm, outer_radius_mm)?;
-                let points = patterns::spiral(
-                    center_mm,
-                    inner_radius_mm,
-                    outer,
-                    op.stepover_mm,
-                    outward,
-                    clockwise,
-                    sagitta,
-                )?;
+                let points = if op.slope_aware_stepover {
+                    // Turns no farther apart than the stepover along the
+                    // surface (#40).
+                    let (points, least) = patterns::spiral_sloped(
+                        center_mm,
+                        inner_radius_mm,
+                        outer,
+                        op.stepover_mm,
+                        outward,
+                        clockwise,
+                        sagitta,
+                        &mesh.triangles,
+                        radius,
+                        guard,
+                        cancel,
+                    )?;
+                    spiral_least_pitch = Some(least);
+                    points
+                } else {
+                    patterns::spiral(
+                        center_mm,
+                        inner_radius_mm,
+                        outer,
+                        op.stepover_mm,
+                        outward,
+                        clockwise,
+                        sagitta,
+                    )?
+                };
                 patterns::clip(&points, lo, hi)
             }
             &FinishPattern::Radial {
@@ -2394,7 +2437,7 @@ impl ParallelPlan {
                 passes
             }
         };
-        Ok((passes, spoke_pitch, spokes))
+        Ok((passes, spoke_pitch, spokes, spiral_least_pitch))
     }
     /// XY extent of raster row `row` (as setup_row), for slope-limited passes.
     fn raster_row(

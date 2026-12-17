@@ -2682,7 +2682,17 @@ continuous clearance), along other XY patterns:
   `clockwise=True` to change). `inner_radius_mm` (0) and `outer_radius_mm`
   (default: reach the whole stock) bound it. The planner uses portable math
   for the radius, angle increments and XY vertices before clipping the spiral
-  to the stock. Suits round, domed areas.
+  to the stock. Suits round, domed areas. `slope_aware_stepover=True` (#40,
+  ball end mills) keeps the turns `stepover_mm` apart along the surface: the
+  pitch at each radius is the stepover times the least cosine of the
+  surface's slope along the radius there, taken from the part's facets
+  within the cutter's radius of that ring and never under-estimated, so the
+  scallop on a dome's sides is that of its top (measured on a 40 mm dome
+  with a 6 mm ball at 0.6 mm: 0.038 mm left on the sides against 0.025 on
+  the top with the fixed pitch, 0.020 against 0.024 slope-aware, for 1.4
+  times the cutting). The report gives `spiral_least_pitch_mm`; a surface so
+  steep along the radius that the pitch falls below the planning tolerance
+  is refused by name.
 - `Radial(..., clearance_z_mm, center_mm, angular_step_deg)`: straight spokes
   from the center; the step is rounded down so spokes divide 360 evenly,
   starting at `start_angle_deg` (0).
