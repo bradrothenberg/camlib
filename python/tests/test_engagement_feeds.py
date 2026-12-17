@@ -1,6 +1,7 @@
 """Feed advice uses committed native stock, declared load limits and proved air."""
 
 from dataclasses import replace
+import math
 import unittest
 
 from camlib.cutting import EngagementFeedBand, EngagementFeedPolicy, schedule_engagement
@@ -213,6 +214,37 @@ class EngagementFeedsTest(unittest.TestCase):
             ]
             self.assertTrue(feeds)
             self.assertTrue(all(0 < feed <= 700 for feed in feeds))
+
+    def test_a_side_pass_is_fed_by_its_leading_contact_not_by_the_slot_it_runs_in(self):
+        # #23. A 4 mm cutter opens a slot along Y 0, then takes 0.5 mm off its side: the contact that makes the chip
+        # is acos(1 - 0.5 / 2) = 41.4 degrees on the leading side. Behind and beside it the cutter is in the slot it
+        # and the first pass cut; counted all round, that read as full engagement and the pass was fed as a slot.
+        program, _ = fixture()
+        slot = program.events[4]
+        back = replace(slot, id=2, curve=Line((10, 0, 3), (5, 0, 3)))
+        over = replace(slot, id=3, curve=Line((5, 0, 3), (5, 0.5, 3)))
+        side = replace(slot, id=4, curve=Line((5, 0.5, 3), (8, 0.5, 3)))
+        program = replace(program, events=(*program.events[:5], back, over, side, *program.events[5:]))
+        bands = (EngagementFeedBand(30, 900), EngagementFeedBand(60, 600), EngagementFeedBand(90, 300))
+        result = schedule_engagement(program, STOCK, policy=EngagementFeedPolicy(bands, 'refuse'))
+        first, _, _, second = result.report['observations']
+        # The slot itself: half the rim ahead of it in material.
+        self.assertGreaterEqual(first['upper_angle_deg'], 90)
+        self.assertEqual(first['requested_feed_mm_min'], 300)
+        # The side pass: proven under the 60 degree band, never under its true contact.
+        exact = math.degrees(math.acos(0.75))
+        self.assertEqual(second['status'], 'bounded')
+        self.assertGreaterEqual(second['upper_angle_deg'], exact - 1e-6)
+        self.assertLess(second['upper_angle_deg'], 60)
+        self.assertEqual(second['requested_feed_mm_min'], 900)
+        # Finer bands find it closer: under 45 and not under 40.
+        fine = tuple(EngagementFeedBand(a, 1200 - 10 * a) for a in range(5, 95, 5))
+        closer = schedule_engagement(program, STOCK, policy=EngagementFeedPolicy(fine, 'refuse')).report[
+            'observations'
+        ][3]
+        self.assertGreaterEqual(closer['upper_angle_deg'], exact - 1e-6)
+        self.assertLess(closer['upper_angle_deg'], 45)
+        self.assertEqual(closer['requested_feed_mm_min'], 1200 - 10 * 40)
 
     def test_declared_caps_use_committed_prefix_and_post_actual_new_feeds(self):
         program, machine = fixture()

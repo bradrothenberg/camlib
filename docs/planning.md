@@ -130,6 +130,16 @@ Thresholds strictly increase within 0–360 degrees; caps are positive, finite a
 nonincreasing (equal adjacent caps are valid). The report binds source, policy,
 stock, exact motion and committed stock generation.
 
+The angle a band is compared with is the cutter's contact on its leading side
+(`EngagementScene::check_leading`, #23): the contact that sets the chip
+thickness. Behind the cutter is its own trail. A move's `upper_angle_deg` is
+an upper bound proven under the lowest band threshold it can be proven under
+(found by bisection over the policy's thresholds), not the tightest bound
+there is: finer bands give a closer one. Measured on the benchmark's adaptive
+workloads with bands every 5 degrees set for a constant chip thickness, the
+bound is 2 to 4 degrees over the largest contact angle measured on the move,
+and the chip is never over its target.
+
 Legacy empty `tool_limits` retains horizontal flat-cutter line/XY-arc slowdown
 behavior and explicit `unresolved="refuse"` or `"preserve"`. Supplying
 `ToolLoadLimit(tool,max_axial_mm,max_radial_mm,max_cut_feed_mm_min)` enables

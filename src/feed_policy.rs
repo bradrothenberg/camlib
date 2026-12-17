@@ -334,16 +334,51 @@ pub fn apply(
                     observation.requested_feed_mm_min =
                         Some(feed.min(limits.unwrap().max_cut_feed_mm_min));
                 } else {
-                    let report = scene.check(
-                        motion,
-                        tool.cutter.diameter_mm / 2.,
-                        // Bound the contact, rather than requiring it to be
-                        // below a feed-band threshold. A full-slot bound of
-                        // 360 degrees is useful slowdown advice.
-                        360.,
-                        policy.options,
-                        cancel,
-                    )?;
+                    // The contact that makes the chip is on the leading
+                    // side: behind the cutter is its own trail (#23). A
+                    // check proves a bound under the limit it is asked
+                    // for and looks no closer, so asked for 360 degrees it
+                    // answers with its first coarse bound (the whole rim
+                    // of a cutter in the slot it has just cut). The bands'
+                    // own thresholds are asked instead, by bisection: the
+                    // lowest the contact is proven under decides the feed.
+                    let radius = tool.cutter.diameter_mm / 2.;
+                    let mut report =
+                        scene.check_leading(motion, radius, 360., policy.options, cancel)?;
+                    if matches!(report.status, EngagementStatus::Bounded) {
+                        let mut thresholds: Vec<f64> = policy
+                            .bands
+                            .iter()
+                            .map(|band| band.at_least_angle_deg)
+                            .filter(|a| a.is_finite() && *a > 0. && *a <= 360.)
+                            .collect();
+                        thresholds.sort_by(f64::total_cmp);
+                        thresholds.dedup();
+                        let (mut low, mut high) = (0, thresholds.len());
+                        while low < high {
+                            let middle = (low + high) / 2;
+                            if report.upper_angle_deg < thresholds[middle] {
+                                high = middle;
+                                continue;
+                            }
+                            // Under the threshold, so that its band does
+                            // not apply (a band applies from its angle up).
+                            let under = thresholds[middle] * (1. - 1e-12);
+                            let tighter = scene.check_leading(
+                                motion,
+                                radius,
+                                under,
+                                policy.options,
+                                cancel,
+                            )?;
+                            if matches!(tighter.status, EngagementStatus::Bounded) {
+                                report = tighter;
+                                high = middle;
+                            } else {
+                                low = middle + 1;
+                            }
+                        }
+                    }
                     if matches!(report.status, EngagementStatus::Unresolved) {
                         observation.status = "unresolved".into();
                         if matches!(policy.unresolved, UnresolvedPolicy::Refuse) {
