@@ -4201,18 +4201,34 @@ pub(crate) fn flat_level_loops(
     if corner <= 0. {
         add(z, radius)?;
     } else {
-        // Bands thin near the tip (where the reach changes fastest). They
-        // are taken from the top down, so that each band's shadow is built
-        // on the one above it (`roughing::ShadowCache`, #46); the level is
-        // their union either way.
+        // A band takes the part's outline at its lowest height and the
+        // corner's reach at its highest, so it stands off the part by what
+        // the reach grows over it and, on a sloping wall, by what the wall
+        // moves over it. The first is fastest near the tip, where the bands
+        // thin (cubically); the second is the same at every height, so no
+        // band is taller than twice the contour error either (#46: 24
+        // bands alone stood 0.1 to 0.2 mm off a 45 degree wall with a 1 mm
+        // corner). They are taken from the top down, so that each band's
+        // shadow is built on the one above it (`roughing::ShadowCache`);
+        // the level is their union either way.
         const BANDS: usize = 24;
         let reach =
             |u: f64| radius - corner + (corner * corner - (corner - u).powi(2)).max(0.).sqrt();
+        let even = if smooth > 0. {
+            ((corner / (2. * smooth)).ceil() as usize).clamp(1, MAX_EVEN_BANDS)
+        } else {
+            1
+        };
+        let mut cuts: Vec<f64> = (0..=BANDS)
+            .map(|k| corner * (k as f64 / BANDS as f64).powi(3))
+            .chain((1..even).map(|k| corner * k as f64 / even as f64))
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        // Two cuts nearer than a thousandth of the corner make no band.
+        cuts.dedup_by(|b, a| *b - *a < corner * 1e-3);
         add(z + corner, radius)?;
-        for k in (0..BANDS).rev() {
-            let u0 = corner * (k as f64 / BANDS as f64).powi(3);
-            let u1 = corner * ((k + 1) as f64 / BANDS as f64).powi(3);
-            add(z + u0, reach(u1))?;
+        for pair in cuts.windows(2).rev() {
+            add(z + pair[0], reach(pair[1]))?;
         }
     }
     let Some(region) = region else {
@@ -4267,6 +4283,10 @@ pub(crate) fn flat_level_loops(
         .collect();
     Ok((loops, error, gaps, joined_level))
 }
+
+/// The most even bands a bull-nose level's corner is cut into, whatever the
+/// contour error asks (#46): a level's time is its bands'.
+const MAX_EVEN_BANDS: usize = 200;
 
 /// The fewest strokes a level has before joining them is tried (#46): a
 /// prismatic level, a few lines and arcs, is never moved.

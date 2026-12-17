@@ -3,23 +3,23 @@
   "operations": {
     "walls": {
       "air_cut_mm": 324.624,
-      "cut_mm": 4629.633,
-      "cycle_seconds_exact_stop": 417.623,
-      "cycle_seconds_tangent": 417.623,
+      "cut_mm": 4624.008,
+      "cycle_seconds_exact_stop": 417.201,
+      "cycle_seconds_tangent": 417.201,
       "link_mm": 0.0,
       "moves": 692,
       "plunges": 26,
-      "rapid_mm": 434.052,
-      "removed_mm3": 86648.145,
+      "rapid_mm": 434.018,
+      "removed_mm3": 86550.395,
       "retracts": 51
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 417.623,
-    "cycle_seconds_tangent": 417.623,
+    "cycle_seconds_exact_stop": 417.201,
+    "cycle_seconds_tangent": 417.201,
     "material": null,
     "moves": 692,
     "post_error": null,
-    "posted_blocks": 3741
+    "posted_blocks": 3290
   }
 }

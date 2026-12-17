@@ -2860,8 +2860,13 @@ same way in thin bands over its corner height, never closer than allowed.
 Each band is grown by the largest reach of the corner in it, a few hundredths
 of the corner radius more than its least; and it takes the part's outline at
 its own lowest height, so on a sloping wall it also stands off by what the
-wall moves over the band's height (measured on a 45 degree cone with a 1 mm
-corner: 0.1 to 0.24 mm in plan, the stated mesh and shadow errors included).
+wall moves over the band's height. The bands thin towards the tip, where the
+reach changes fastest, and none is taller than twice `contour_error_mm`
+(#46), so on a 45 degree wall that is 0.02 mm at the default (measured on a
+45 degree cone with a 1 mm corner: 0.06 mm in plan with the stated mesh and
+shadow errors of 0.02 mm each, the safety margin and the contour error; 0.1
+to 0.14 mm with 24 bands alone). A level's time is its bands': a smaller
+contour error costs more of it.
 
 A level round a curved wall follows the mesh's facets: a short line and a
 tiny arc for each, in every band, thousands of strokes a loop. Where joining
