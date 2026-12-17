@@ -136,7 +136,53 @@ pub(crate) fn passes(
     for pass in &mut out {
         orient(pass, &field, spacing, conventional);
     }
-    Ok(out)
+    Ok(joined(out, 1.5 * stepover))
+}
+
+/// The passes joined where one ends within `reach` of the next: a ring is
+/// started at its point nearest to where the pass before it ended, and the
+/// step across is part of the path, cut along the part like any other chord
+/// of it (lifted onto it and certified with the rest). Rings an offset apart
+/// are then one path from the outermost in, not each a retract, a rapid and
+/// a plunge; and the last small ring of a hollow or a boss, which is too
+/// short to ramp down onto where stock still stands over it, is reached
+/// along the part from its neighbour (such a job was refused, #44). A pass
+/// farther off than `reach` (another area, the far side of an island)
+/// starts a path of its own, as before.
+fn joined(passes: Vec<Vec<[f64; 2]>>, reach: f64) -> Vec<Vec<[f64; 2]>> {
+    let mut out: Vec<Vec<[f64; 2]>> = vec![];
+    for mut pass in passes {
+        if pass.len() < 2 {
+            continue;
+        }
+        let Some(end) = out.last().and_then(|path| path.last().copied()) else {
+            out.push(pass);
+            continue;
+        };
+        let away = |p: &[f64; 2]| (p[0] - end[0]).hypot(p[1] - end[1]);
+        if pass.first() == pass.last() {
+            // A ring within reach: turned to start at its nearest vertex
+            // (its direction kept).
+            let nearest = (0..pass.len() - 1)
+                .min_by(|&i, &j| away(&pass[i]).total_cmp(&away(&pass[j])))
+                .unwrap();
+            if away(&pass[nearest]) <= reach {
+                pass.pop();
+                pass.rotate_left(nearest);
+                pass.push(pass[0]);
+            }
+        }
+        if away(&pass[0]) <= reach {
+            let path = out.last_mut().unwrap();
+            if path.last() == pass.first() {
+                path.pop();
+            }
+            path.extend(pass);
+        } else {
+            out.push(pass);
+        }
+    }
+    out
 }
 
 /// The boundary distance on the sample grid, read between samples.
@@ -232,17 +278,20 @@ const SAME_SURFACE_COSINE: f64 = 0.939_692_620_785_908_4;
 /// asked, so the scallop there was higher than the stepover's.
 ///
 /// The ratio of one step is rough: on a faceted mesh the contact moves with
-/// the centre over a facet and stays on an edge while the ball rolls over
-/// it. A sample's ratio is therefore the mean of the steps at up to 9 by 9
-/// samples spread over `window` samples either way (about the ball's
-/// radius, several facets), of those on the same face of the part: whose
-/// contact normal is within 20 degrees of the sample's own
-/// (`SAME_SURFACE_COSINE`), so a dome's ratio does not leak onto the flat
-/// beside it. A step across a crease the ball rests in (its two contact
-/// normals farther apart than that) is not counted at all: the contact
-/// jumps there over a stretch of the part the ball cannot reach, where no
-/// pass can be cut. A sample with no step to go by keeps the centres' own
-/// distance (1).
+/// the centre over a facet and stays on an edge, or jumps to the next facet,
+/// as the ball rolls over it. A sample's ratio along X is therefore taken
+/// over long chords: on up to nine rows spread over `window` samples either
+/// way (about the ball's radius), the chord between the contacts `window`
+/// samples to its left and to its right over the chord between the centres
+/// there, summed. A chord counts only if both its ends and its row's middle
+/// are on the same face of the part as the sample: their contact normals
+/// within 20 degrees of its own (`SAME_SURFACE_COSINE`), so a dome's ratio
+/// does not leak onto the flat beside it and no chord spans a crease the
+/// ball rests in (the contact jumps there over a stretch of the part it
+/// cannot reach, where no pass can be cut), and neither end is where the
+/// ball is rolling over a sharp edge. Where the long chord does not count,
+/// half of it is tried, down to one step. A sample with no chord to
+/// go by keeps the centres' own distance (1). Along Y likewise.
 fn part_scale(
     h: &[f64],
     touch: &[Touch],
@@ -259,48 +308,75 @@ fn part_scale(
         a.normal[0] * b.normal[0] + a.normal[1] * b.normal[1] + a.normal[2] * b.normal[2]
             >= SAME_SURFACE_COSINE
     };
-    // The ratio of the step from sample k to its neighbour n, None across a
-    // crease.
-    let ratio = |k: usize, n: usize, flat: f64| {
-        let (a, b) = (touch[k], touch[n]);
-        same(&a, &b).then(|| {
-            ((b.point[0] - a.point[0]).powi(2)
-                + (b.point[1] - a.point[1]).powi(2)
-                + (b.point[2] - a.point[2]).powi(2))
-            .sqrt()
-                / flat.hypot(h[n] - h[k])
-        })
+    let at = |x: isize, y: isize| {
+        (x >= 0 && y >= 0 && x < nx as isize && y < ny as isize)
+            .then(|| y as usize * nx + x as usize)
     };
+    // Samples where the ball is rolling over a sharp edge, along X and along
+    // Y: its contact moves under a quarter of what its centre does, on the
+    // step before and on the step after (on a faceted face the contact
+    // rests at a vertex for less than a step). No chord along that axis
+    // ends on one: the edge is not a stretch of the part, and a chord from
+    // it would count the roll as travel over the face beside it.
+    let rolling: Vec<[bool; 2]> = (0..nx * ny)
+        .map(|k| {
+            let (i, j) = (k % nx, k / nx);
+            let still = |n: usize, flat: f64| {
+                let (p, q) = (touch[k].point, touch[n].point);
+                ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2)).sqrt()
+                    < 0.25 * flat.hypot(h[n] - h[k])
+            };
+            [
+                i > 0 && i + 1 < nx && still(k - 1, dx) && still(k + 1, dx),
+                j > 0 && j + 1 < ny && still(k - nx, dy) && still(k + nx, dy),
+            ]
+        })
+        .collect();
     let stride = window.div_ceil(4).max(1) as isize;
     (0..nx * ny)
         .map(|k| {
             let (i, j) = ((k % nx) as isize, (k / nx) as isize);
-            let mut sums = [(0f64, 0usize); 2];
-            for b in -4..=4isize {
-                for a in -4..=4isize {
-                    let (x, y) = (i + a * stride, j + b * stride);
-                    if x < 0 || y < 0 || x >= nx as isize || y >= ny as isize {
+            let own = &touch[k];
+            // (contact chords, centre chords) along X and along Y.
+            let mut sums = [(0f64, 0f64); 2];
+            for row in -4..=4isize {
+                for (axis, sum) in sums.iter_mut().enumerate() {
+                    // The middle of this row (a line along the axis, beside
+                    // the sample) and the two ends of a chord on it.
+                    let on = |along: isize| {
+                        if axis == 0 {
+                            at(i + along, j + row * stride)
+                        } else {
+                            at(i + row * stride, j + along)
+                        }
+                    };
+                    if on(0).is_none_or(|q| !same(own, &touch[q])) {
                         continue;
                     }
-                    let q = y as usize * nx + x as usize;
-                    if !same(&touch[k], &touch[q]) {
-                        continue;
-                    }
-                    if x + 1 < nx as isize
-                        && let Some(r) = ratio(q, q + 1, dx)
-                    {
-                        sums[0] = (sums[0].0 + r, sums[0].1 + 1);
-                    }
-                    if y + 1 < ny as isize
-                        && let Some(r) = ratio(q, q + nx, dy)
-                    {
-                        sums[1] = (sums[1].0 + r, sums[1].1 + 1);
+                    let mut half = window as isize;
+                    while half >= 1 {
+                        if let (Some(a), Some(b)) = (on(-half), on(half))
+                            && same(own, &touch[a])
+                            && same(own, &touch[b])
+                            && !rolling[a][axis]
+                            && !rolling[b][axis]
+                        {
+                            let (p, q) = (touch[a].point, touch[b].point);
+                            let flat = 2. * half as f64 * if axis == 0 { dx } else { dy };
+                            sum.0 += ((q[0] - p[0]).powi(2)
+                                + (q[1] - p[1]).powi(2)
+                                + (q[2] - p[2]).powi(2))
+                            .sqrt();
+                            sum.1 += flat.hypot(h[b] - h[a]);
+                            break;
+                        }
+                        half /= 2;
                     }
                 }
             }
             sums.map(
-                |(total, count)| {
-                    if count == 0 { 1. } else { total / count as f64 }
+                |(contacts, centres)| {
+                    if centres > 0. { contacts / centres } else { 1. }
                 },
             )
         })
@@ -416,6 +492,48 @@ fn intrinsic_distances(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rings_an_offset_apart_are_joined_at_their_nearest_points() {
+        let ring = |r: f64| -> Vec<[f64; 2]> {
+            (0..=16)
+                .map(|k| {
+                    let a = std::f64::consts::TAU * (k % 16) as f64 / 16.;
+                    [r * a.cos(), r * a.sin()]
+                })
+                .collect()
+        };
+        // Three rings 0.5 apart, each given from angle 0; and one far away.
+        let far: Vec<[f64; 2]> = ring(1.).iter().map(|p| [p[0] + 50., p[1]]).collect();
+        let out = joined(vec![ring(10.), ring(9.5), ring(9.), far.clone()], 0.75);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1], far);
+        // The first path: every ring whole (17 points less the two shared
+        // joints' duplicates are kept: each ring closes on its own start).
+        let path = &out[0];
+        assert_eq!(path.len(), 3 * 17);
+        // Each step across is from a ring's end to the next ring's start
+        // right beside it.
+        assert_eq!(path[16], [10., 0.]);
+        assert_eq!(path[17], [9.5, 0.]);
+        assert_eq!(path[33], [9.5, 0.]);
+        assert_eq!(path[34], [9., 0.]);
+        // A ring that ends elsewhere than the next one's given start: the
+        // next is turned to start nearest.
+        let mut turned = ring(9.5);
+        turned.pop();
+        turned.rotate_left(5);
+        turned.push(turned[0]);
+        let out = joined(vec![ring(10.), turned], 0.75);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0][17], [9.5, 0.]);
+        assert_eq!(out[0].len(), 34);
+        // An open pass is joined only if it starts within reach, as it is.
+        let open = vec![[9.6, 0.1], [9.6, 3.]];
+        assert_eq!(joined(vec![ring(10.), open.clone()], 0.75).len(), 1);
+        let open_far = vec![[0., 0.], [1., 0.]];
+        assert_eq!(joined(vec![ring(10.), open_far], 0.75).len(), 2);
+    }
 
     #[test]
     fn sampled_intrinsic_distance_finds_the_perpendicular_to_an_oblique_edge() {
