@@ -180,6 +180,17 @@ impl PreparedLimits {
     pub(crate) fn has_containment(&self) -> bool {
         self.contain.is_some()
     }
+    /// The containment's XY box (`[x0, y0, x1, y1]`), grown by what its
+    /// boundary is known to: no point `margin` or `contain_point_margin`
+    /// calls inside lies outside it.
+    pub(crate) fn contain_bounds(&self) -> Option<[f64; 4]> {
+        let contain = self.contain.as_ref()?;
+        let summary = contain.summary();
+        let grow = summary.boundary_error_mm + summary.numerical_guard_mm + self.tolerance;
+        contain
+            .bounds()
+            .map(|[x0, y0, x1, y1]| [x0 - grow, y0 - grow, x1 + grow, y1 + grow])
+    }
     pub(crate) fn allows(&self, xy: Point, tip_z: f64) -> Result<bool, String> {
         Ok(self.margin(xy, tip_z, true)? >= 0.)
     }

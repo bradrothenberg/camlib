@@ -853,6 +853,11 @@ def _waterline_bull_cone():
     return _options(_support("cone_waterline").bull_waterline_job())
 
 
+def _waterline_contained():
+    # A bore finished under a containment on a 150 x 100 mm plate with a spherical recess (#669).
+    return _options(_support("plate_window").contained_waterline_job())
+
+
 # --- production-density variants (engine performance at realistic density) ---
 
 
@@ -1652,6 +1657,11 @@ WORKLOADS = (
         "Waterline finishing of a 45 degree cone with a bull-nose end mill",
         {"walls": ("Waterline", 46)},
         _waterline_bull_cone,
+        "waterline-contained-bore",
+        "mill",
+        "Waterline finishing of a bore on a large plate, under a containment",
+        {"bore": ("Waterline", 669)},
+        _waterline_contained,
     ),
     Workload(
         "steep-and-shallow",

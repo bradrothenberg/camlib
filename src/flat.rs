@@ -901,6 +901,59 @@ impl Tri {
         best
     }
     /// Horizontal distance from `x` to the triangle (0 inside).
+    /// An upper bound of the height a bull-nose end's tip (radius `r`,
+    /// corner `rc`) can stand at over this triangle anywhere on the chord
+    /// p-q: of `z(x) - profile(d(x))` over the triangle, `d` the horizontal
+    /// distance from the chord (a contact at any position on the chord is
+    /// at least that far out, and the profile does not decrease outward).
+    /// Infinite where the bound does not apply (#669).
+    ///
+    /// With every vertex within `r` of the chord, so is the triangle (the
+    /// distance is convex), and there the profile is convex: it is at least
+    /// its tangent at the centroid's distance d0, `p0 + k (d - d0)`, k >= 0.
+    /// The distance is convex too, so `d(x) >= d0 + n . (x - c)` with n the
+    /// unit vector from the chord to the centroid c. Hence
+    /// `z(x) - profile(d(x)) <= z(x) - p0 - k n . (x - c)`, linear on the
+    /// triangle, greatest at a vertex. On a fine mesh under a tangent pass
+    /// the triangle's top alone (`max[2]`) overstates this by the triangle's
+    /// own rise, which keeps every triangle within millimetres of the
+    /// contact in the exact search; this keeps the few at the contact.
+    fn under_profile(&self, p: [f64; 2], q: [f64; 2], r: f64, rc: f64) -> f64 {
+        let v = self.p;
+        if rc <= 0.
+            || v.iter()
+                .any(|x| dist2_to_segment([x[0], x[1]], p, q) > r * r)
+        {
+            return f64::INFINITY;
+        }
+        let c = [
+            (v[0][0] + v[1][0] + v[2][0]) / 3.,
+            (v[0][1] + v[1][1] + v[2][1]) / 3.,
+        ];
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let l2 = d[0] * d[0] + d[1] * d[1];
+        let w = if l2 > 0. {
+            (((c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1]) / l2).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let out = [c[0] - p[0] - w * d[0], c[1] - p[1] - w * d[1]];
+        let d0 = out[0].hypot(out[1]);
+        let s0 = d0 - (r - rc);
+        let (p0, k, n) = if s0 <= 0. || d0 <= 0. {
+            // Under the flat (or on the axis): the profile is at least 0.
+            (0., 0., [0., 0.])
+        } else if s0 < 0.98 * rc {
+            let root = (rc * rc - s0 * s0).sqrt();
+            (rc - root, s0 / root, [out[0] / d0, out[1] / d0])
+        } else {
+            // Near the equator the tangent is too steep to be of use.
+            return f64::INFINITY;
+        };
+        v.iter()
+            .map(|x| x[2] - p0 - k * (n[0] * (x[0] - c[0]) + n[1] * (x[1] - c[1])))
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
     fn distance_xy(&self, x: [f64; 2]) -> f64 {
         if let Some(w) = self.bary(x)
             && w.iter().all(|w| *w >= 0.)
@@ -1347,7 +1400,24 @@ impl Index {
                     .max(a[k].min(b[k]) - t.max[k])
                     .max(0.)
             };
-            if gap(0).hypot(gap(1)) > r {
+            let apart = gap(0).hypot(gap(1));
+            if apart > r {
+                return true;
+            }
+            // The boxes' distance is no more than the triangle's least
+            // horizontal distance from the chord, and the profile does not
+            // decrease outward: where the triangle's top is under the
+            // profile at that distance already, it is under it at the true
+            // one (the bound below, without the search for it). On a fine
+            // mesh under a tangent pass this dismisses all but the
+            // triangles near the contact (#669).
+            if t.max[2] - bull_profile((apart - 1e-9 * (1. + length)).max(0.), r, rc) + lift <= low
+            {
+                return true;
+            }
+            if t.under_profile([a[0], a[1]], [b[0], b[1]], r, rc) + 1e-9 * (1. + length + r) + lift
+                <= low
+            {
                 return true;
             }
             let dist = |u: f64| t.distance_xy(at(u));
@@ -5684,6 +5754,106 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_tangent_ball_pass_on_a_fine_dish_keeps_only_the_triangles_at_the_contact() {
+        // #669: a 12.7 mm ball finishing an R 12.7 dish meshed at 0.25 mm.
+        // The triangle's top alone keeps hundreds of triangles per chord in
+        // the exact contact search; the tangent bound keeps the few at the
+        // contact, and is never under a point of the triangle.
+        let (dish_r, r, step, half) = (12.7_f64, 6.35_f64, 0.25_f64, 8.0_f64);
+        let dish = |x: f64, y: f64| dish_r - (dish_r * dish_r - x * x - y * y).sqrt();
+        let mut corners: Vec<[Vec3; 3]> = vec![];
+        let n = (2. * half / step) as usize;
+        for i in 0..n {
+            for j in 0..n {
+                let (x0, y0) = (-half + i as f64 * step, -half + j as f64 * step);
+                let c = [
+                    (x0, y0),
+                    (x0 + step, y0),
+                    (x0 + step, y0 + step),
+                    (x0, y0 + step),
+                ]
+                .map(|(x, y)| [x, y, dish(x, y)]);
+                corners.push([c[0], c[1], c[2]]);
+                corners.push([c[0], c[2], c[3]]);
+            }
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let mesh = crate::surface::SurfaceMesh {
+            version: 1,
+            units: "mm".into(),
+            triangles: corners.clone().into(),
+            surface_error_mm: 0.,
+            source: serde_json::Value::Null,
+        };
+        let index = Index::new(&mesh, -10., 2., &never).unwrap();
+        let mut seen = vec![0; index.len()];
+        let mut stamp = 0;
+        for degrees in [0_f64, 20., 40.] {
+            // The ball tangent to the dish at this angle up its side, its
+            // tip 0.01 mm above that, moving 0.3 mm along Y.
+            let theta = degrees.to_radians();
+            let x = (dish_r - r) * theta.sin();
+            let low = dish_r - (dish_r - r) * theta.cos() - r + 0.01;
+            let (a, b) = ([x, -0.15], [x, 0.15]);
+            let (mut by_top, mut by_bound) = (0, 0);
+            for &c in &corners {
+                let t = tri(c);
+                if c.iter()
+                    .any(|v| dist2_to_segment([v[0], v[1]], a, b) > r * r)
+                {
+                    assert_eq!(t.under_profile(a, b, r, r), f64::INFINITY);
+                    continue;
+                }
+                let gap = |k: usize| {
+                    (t.min[k] - a[k].max(b[k]))
+                        .max(a[k].min(b[k]) - t.max[k])
+                        .max(0.)
+                };
+                let apart = gap(0).hypot(gap(1));
+                let bound = t.under_profile(a, b, r, r);
+                by_top += usize::from(t.max[2] - bull_profile(apart, r, r) > low);
+                by_bound += usize::from(bound > low);
+                // Never under a point of the triangle: a lattice over it.
+                for u in 0..=6 {
+                    for w in 0..=6 - u {
+                        let bary = [u as f64 / 6., w as f64 / 6., (6 - u - w) as f64 / 6.];
+                        let point: Vec3 =
+                            std::array::from_fn(|k| (0..3).map(|m| bary[m] * c[m][k]).sum());
+                        let out = dist2_to_segment([point[0], point[1]], a, b).sqrt();
+                        assert!(
+                            bound >= point[2] - bull_profile(out, r, r) - 1e-12,
+                            "{degrees} {c:?} {bary:?}"
+                        );
+                    }
+                }
+            }
+            assert!(by_bound >= 1, "{degrees}: the contact itself is kept");
+            assert!(
+                by_bound * 5 <= by_top,
+                "{degrees}: {by_bound} of {by_top} kept"
+            );
+            // And the chord is proven there, and refused 0.02 mm lower.
+            for (lift, clear) in [(0., true), (-0.02, false)] {
+                let proven = index.bull_chord_bound_clear(
+                    [a[0], a[1], low + lift],
+                    [b[0], b[1], low + lift],
+                    r,
+                    r,
+                    0.,
+                    &mut seen,
+                    &mut stamp,
+                );
+                assert_eq!(proven, clear, "{degrees} {lift}");
+            }
+        }
+        // A flat end has no profile to be under: the bound does not apply.
+        assert_eq!(
+            tri(corners[0]).under_profile([-7.9, -7.9], [-7.8, -7.9], r, 0.),
+            f64::INFINITY
+        );
     }
 
     #[test]

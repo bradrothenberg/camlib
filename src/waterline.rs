@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 mod fiber;
 mod support;
+mod window;
 type Vertex = [u32; 2];
 type GridEdge = [Vertex; 2];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -891,6 +892,16 @@ impl WaterlineOperation {
         }
     }
 }
+/// The part of the surface a contained waterline's levels are contoured on
+/// (#669, `waterline/window.rs`): the containment's box grown by more than
+/// the ball's inflated radius and the contour error, and the facets of the
+/// surface cut to it out of the surface's own.
+#[derive(Clone, Debug, Serialize)]
+pub struct ContourWindow {
+    pub xy_mm: [f64; 4],
+    pub facets: usize,
+    pub surface_facets: usize,
+}
 #[derive(Serialize)]
 pub struct WaterlineReport {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1036,6 +1047,10 @@ pub struct WaterlineReport {
     /// over them), one entry per gap, with the levels it was found at. The
     /// toolpath is unchanged; this says what it leaves. Empty when none.
     pub unreached_material: Vec<WaterlineUnreached>,
+    /// A ball end mill under a containment (#669): the levels are contoured
+    /// on the surface cut to this window, not on all of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contour_window: Option<ContourWindow>,
 }
 /// A gap of the part a flat or bull-nose Waterline cannot enter (#568).
 #[derive(Debug, Serialize)]
@@ -1068,6 +1083,9 @@ pub struct WaterlinePlan {
     op: WaterlineOperation,
     spec: StockSpec,
     surface: PreparedSurface,
+    /// The surface cut to a containment's window, for the levels' contours
+    /// only (#669); everything else is proven on `surface`.
+    contour_surface: Option<PreparedSurface>,
     radius: f64,
     inflated: f64,
     protected: f64,
@@ -2286,6 +2304,30 @@ impl WaterlinePlan {
             (None, None)
         };
         let surface = op.surface.prepare(op.floor_z_mm, op.tolerance_mm, cancel)?;
+        // A ball end mill under a containment contours its levels on the
+        // surface cut to the containment's box, grown by more than anything
+        // a contour point inside the box is decided by: the inflated radius,
+        // the contour error and a fiber cell (#669, `window.rs`).
+        let contour_window = match (
+            &cutter.shape,
+            region_limits.as_ref().and_then(|l| l.contain_bounds()),
+        ) {
+            (CutterShape::Ball, Some([x0, y0, x1, y1])) => {
+                let grow = inflated
+                    + op.contour_error_mm
+                    + op.safety_margin_mm
+                    + FIBER_CELL_MM
+                    + 64. * op.tolerance_mm;
+                let xy_mm = [x0 - grow, y0 - grow, x1 + grow, y1 + grow];
+                window::cut(&op.surface, xy_mm, op.floor_z_mm, op.tolerance_mm)
+                    .map(|mesh| (xy_mm, mesh))
+            }
+            _ => None,
+        };
+        let contour_surface = contour_window
+            .as_ref()
+            .map(|(_, mesh)| mesh.prepare(op.floor_z_mm, op.tolerance_mm, cancel))
+            .transpose()?;
         let flat_target = matches!(cutter.shape, CutterShape::Flat | CutterShape::Bull { .. })
             .then(|| PreparedRoughingTarget::prepare(op.surface.clone(), op.tolerance_mm, cancel))
             .transpose()?;
@@ -2355,11 +2397,17 @@ impl WaterlinePlan {
             reach_proof: None,
             shadow_error_mm: None,
             unreached_material: vec![],
+            contour_window: contour_window.as_ref().map(|(xy_mm, mesh)| ContourWindow {
+                xy_mm: *xy_mm,
+                facets: mesh.triangles.len(),
+                surface_facets: op.surface.triangles.len(),
+            }),
         };
         Ok(Self {
             op,
             spec: spec.clone(),
             surface,
+            contour_surface,
             radius,
             inflated,
             protected,
@@ -2431,7 +2479,7 @@ impl WaterlinePlan {
                 (slot.z, self.contour_options(slot.z))
             })
             .collect();
-        let surface = &self.surface;
+        let surface = self.contour_surface.as_ref().unwrap_or(&self.surface);
         let values = crate::roughing::parallel::ordered(
             jobs.len(),
             workers,

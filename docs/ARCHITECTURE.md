@@ -307,7 +307,15 @@ none (its columns reach its box's faces).
   bull-nose end is proven with its real shape (#107): eroded, it is a smaller
   bull lifted by the erosion, and `flat::Index::bull_chord_bound_clear` bounds
   its contact (concave along each edge and chord, so no Lipschitz bound is
-  needed at the corner's vertical rim); a corner smaller than the erosion
+  needed at the corner's vertical rim). Before that exact search a triangle
+  is dismissed where it is certainly under the end anywhere on the chord:
+  by its top less the profile at its box's distance from the chord, and by
+  `Tri::under_profile` (#669), the profile's tangent at the centroid's
+  distance and the triangle's own slope, greatest at a vertex. On a fine
+  mesh under a tangent finishing pass the top alone keeps every triangle
+  within millimetres of the contact (the triangle's own rise is more than
+  the gap there); the tangent bound keeps the few at the contact. A corner
+  smaller than the erosion
   falls back to the enclosing flat end, which is sound but conservative. For a
   pointed section, the radius shrinks by `a`, the slope stays fixed, and the
   apex rises by `h = min(B, (1 + slope) * a)`, with `sqrt(2) * a <= B`, where

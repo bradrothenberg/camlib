@@ -1,0 +1,25 @@
+{
+  "name": "waterline-contained-bore",
+  "operations": {
+    "bore": {
+      "air_cut_mm": 12.763,
+      "cut_mm": 448.207,
+      "cycle_seconds_exact_stop": 75.514,
+      "cycle_seconds_tangent": 75.508,
+      "link_mm": 0.0,
+      "moves": 2228,
+      "plunges": 1618,
+      "rapid_mm": 38.334,
+      "removed_mm3": 629.328,
+      "retracts": 2
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 75.514,
+    "cycle_seconds_tangent": 75.508,
+    "material": null,
+    "moves": 2228,
+    "post_error": null,
+    "posted_blocks": 2251
+  }
+}

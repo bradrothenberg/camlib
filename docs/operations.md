@@ -86,6 +86,19 @@ How each operation honours them:
 | Parallel and its patterns, waterline, flat areas | Pass stretches whose cutter is not proven inside the limits are left out; the rest is cut as separate runs. Parallel and its patterns take `contain_by` (below) |
 | Drilling, bore, reaming, tapping, thread milling, slots | A hole or slot whose footprint enters an avoid area or leaves the containment is refused, naming it |
 
+A ball-end waterline under a containment contours its levels on the part of
+the surface the containment can reach (#669): the surface cut to the
+containment's box, grown by more than the ball's inflated radius and the
+contour error, so a small feature on a large plate is not paid for by the
+plate's rim and its other features at every level. Inside the containment
+the level is the same one; its polyline can differ within `contour_error_mm`
+from the one the whole surface gives, because the cell size a level is
+proven at is chosen for the whole level. Every move is still proven against
+the whole surface and the limits. The operation's report says so:
+`contour_window` (`xy_mm`, and `facets` of `surface_facets`). A flat or
+bull-nose waterline, and a surface wholly inside the window, are contoured as
+before.
+
 Every rapid and link is checked against the avoid areas; one that passes
 through an area below its top is refused (raise the clearance or retract
 height). Each check is a proof: samples must clear by at least half their
