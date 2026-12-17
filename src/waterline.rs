@@ -1428,6 +1428,21 @@ fn nearest_on_loop(edges: &[Stroke], p: [f64; 2]) -> (f64, [f64; 2]) {
     }
     (best.1, best.2)
 }
+/// The height after `i` of the `laps` equal shares a ramp of several laps
+/// descends from `from` to `to`: exactly `from` before the first and exactly
+/// `to` after the last. (`from - laps * step` can be a rounding off `to`:
+/// 37 laps from -1 to -3.4 end at -3.4000000000000004. The level's own lap
+/// then started 4e-16 mm from where the ramp ended, and the run was refused
+/// as a break in the motion.)
+fn lap_height(from: f64, to: f64, i: usize, laps: usize) -> f64 {
+    if i == 0 {
+        from
+    } else if i >= laps {
+        to
+    } else {
+        from - i as f64 * ((from - to) / laps as f64)
+    }
+}
 /// A ramp along a loop from its start, `length` long, descending linearly
 /// from `from` to `to` (#46); it ends exactly at `to`.
 fn ramp_curves(edges: &[Stroke], from: f64, to: f64, length: f64) -> Vec<Curve> {
@@ -3706,13 +3721,12 @@ impl WaterlinePlan {
             return Ok((ramp_curves(edges, from, to, s), s));
         }
         let laps = self.ramp_passes(length, total, from - to)?;
-        let step = (from - to) / laps as f64;
         let mut curves = vec![];
         for i in 0..laps {
             curves.extend(ramp_curves(
                 edges,
-                from - i as f64 * step,
-                from - (i + 1) as f64 * step,
+                lap_height(from, to, i, laps),
+                lap_height(from, to, i + 1, laps),
                 total,
             ));
         }
@@ -3740,13 +3754,12 @@ impl WaterlinePlan {
             return Ok(out_and_back(edges, from, to, ramp_split(edges, leg)));
         }
         let passes = self.ramp_passes(leg, total, from - to)?;
-        let step = (from - to) / passes as f64;
         let mut curves = vec![];
         for i in 0..passes {
             curves.extend(out_and_back(
                 edges,
-                from - i as f64 * step,
-                from - (i + 1) as f64 * step,
+                lap_height(from, to, i, passes),
+                lap_height(from, to, i + 1, passes),
                 total,
             ));
         }
@@ -4404,6 +4417,25 @@ mod entry_tests {
                 assert_eq!(w[0].b, w[1].a, "{edges:?}");
             }
             assert_eq!(edges[edges.len() - 1].b, edges[0].a, "{edges:?}");
+        }
+    }
+    #[test]
+    fn a_ramp_of_several_laps_starts_and_ends_exactly_on_its_heights() {
+        // #46: `from - laps * ((from - to) / laps)` is a rounding off `to`
+        // for some heights and lap counts: 37 laps from -1 to -3.4 (a 6 mm
+        // ball entering a 6.8 mm hole) end at -3.4000000000000004, and the
+        // level's lap then started off the ramp's end.
+        for (from, to, laps) in [(-1., -3.4, 37usize), (0., -3.4, 5), (2.54, -3.4, 2)] {
+            let plain = from - laps as f64 * ((from - to) / laps as f64);
+            assert_ne!(
+                plain, to,
+                "{from} {to} {laps}: the plain product misses here"
+            );
+            assert_eq!(lap_height(from, to, 0, laps), from);
+            assert_eq!(lap_height(from, to, laps, laps), to);
+            for i in 0..laps {
+                assert!(lap_height(from, to, i, laps) > lap_height(from, to, i + 1, laps));
+            }
         }
     }
     #[test]
