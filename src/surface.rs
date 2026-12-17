@@ -414,6 +414,14 @@ impl Contact {
     }
     /// The contact point's XY: where the ball at `xy` touches the part, or
     /// `xy` itself on the machining base.
+    /// The point of the part (or of the base) the ball touches, its centre
+    /// over `xy`.
+    pub fn contact_point(&self, xy: [f64; 2], radius: f64) -> Vec3 {
+        match self.support {
+            Support::Base => [xy[0], xy[1], self.center_z - radius],
+            Support::Face { point, .. } | Support::Point(point) => point,
+        }
+    }
     pub fn contact_xy(&self, xy: [f64; 2]) -> [f64; 2] {
         match self.support {
             Support::Base => xy,
