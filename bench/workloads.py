@@ -620,6 +620,23 @@ def _trace_ramp():
     return config
 
 
+def _trace_mondrian():
+    """A 40 mm panel engraved 0.25 mm deep with the perfect Mondrian partition (camlib.mondrian): the
+    outline and 41 inner lines with a 90 degree V bit."""
+    import camlib
+    import test_vcarve as t
+
+    tool = t.vbit()
+    op = camlib.mondrian_trace("engrave", tool, (2, 2), 40, 6, 5.75, 0.5, 8, **CUT, tool_number=1, length_register=1)
+    return dict(
+        stock=camlib.StockSpec((0, 0, 0), (44, 44, 6), 0.1),
+        tools=(tool,),
+        operations=(op,),
+        revision="bench",
+        initial_position_mm=(0, 0, 8),
+    )
+
+
 def _vcarve():
     import camlib
     import test_vcarve as t
@@ -1579,6 +1596,13 @@ WORKLOADS = (
         "The same engraving, the rectangle entered down a 3 degree ramp around it",
         {"engrave": ("Trace", 36), "engrave-open": ("Trace", 36)},
         _trace_ramp,
+    ),
+    Workload(
+        "trace-mondrian",
+        "mill",
+        "Engrave a 40 mm panel with the perfect Mondrian partition (42 rectangles)",
+        {"engrave": ("Trace", 36)},
+        _trace_mondrian,
     ),
     Workload("vcarve", "mill", "V-carve an L-shaped letter", {"carve": ("VCarve", 37)}, _vcarve),
     Workload("flat", "mill", "Flat areas of a stepped part", {"flats": ("Flat", 38)}, _flat, _stepped_target),

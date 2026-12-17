@@ -10,7 +10,7 @@ version = "0.1.0"
 description = "Python-programmable native CAM engine: three-axis milling, turning and plasma/laser cutting"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/Apache-2.0.txt"]
 requires-python = ">=3.12"
 
 [project.urls]

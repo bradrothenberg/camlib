@@ -1966,6 +1966,91 @@ op = Trace("step", tool, (edge,), top_z_mm=10, depth_z_mm=8.5,
 - Controller wear compensation (G41/G42) is not available on Trace; `Contour`
   has it for closed profiles.
 
+## Perfect Mondrian partition panel: `mondrian_trace`, `mondrian_mark`
+
+A pattern, not a machining strategy: a square panel divided into 42
+rectangles that all have the same area, no two of them the same shape. The
+lines are engraved with [`Trace`](#trace--engrave-trace) (`mondrian_trace`) or
+marked on sheet with [`ThermalMark`](#plasma-and-laser-marking-thermalmark)
+(`mondrian_mark`).
+
+**Source and proof.** A Mondrian partition cuts a square into rectangles with
+whole-number sides, no two congruent. It is *perfect* when the rectangles also
+have equal area. The partition used here is the one written out and proven in
+<https://github.com/skyho0526/perfect-mondrian-partition> (Apache-2.0,
+`PerfectMondrian/Final.lean`, `exampleRects`, commit
+`17e4caa35884f07043b6e4f767c47334f754e091`): a machine-checked proof that the square of
+side 1,366,041,600 is cut into 42 such rectangles, each of area
+44,430,229,831,680,000. camlib copies that table of whole numbers
+(`camlib.mondrian.RECTANGLES`; notice in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)) and its tests check it
+again in exact integers: 42 rectangles inside the square, equal areas that add
+up to the square's, no overlap, the square covered, all shapes different.
+
+**What it does not give.** The source proves that this one partition exists.
+It is not a cutting optimisation and says nothing about path length, cycle
+time, finish, tool load or material use. camlib claims no machining benefit
+from it. The toolpaths are ordinary `Trace` and `ThermalMark` runs with their
+usual checks.
+
+```python
+import camlib
+
+# Engrave a 200 mm panel 0.3 mm deep with a V bit, lower-left corner at (10, 10).
+op = camlib.mondrian_trace("panel", vbit, (10, 10), 200, top_z_mm=6, depth_z_mm=5.7,
+                           stepdown_mm=0.5, clearance_z_mm=10, feed_mm_min=600, plunge_mm_min=150,
+                           spindle_rpm=18000, coolant="off", tool_number=3, length_register=3)
+
+# Mark the same panel on a plate before it is cut out.
+mark = camlib.mondrian_mark("panel", torch, parts, (10, 10), 200, feed_mm_min=4000,
+                            mark_height_mm=2.5, power_percent=100, mark_width_mm=0.8,
+                            tool_number=1, length_register=1)
+```
+
+| Function | Returns |
+| --- | --- |
+| `perfect_mondrian_rectangles(origin_mm, side_mm)` | The 42 rectangles as `(x0, y0, x1, y1)` in mm, in the source's order |
+| `perfect_mondrian_paths(origin_mm, side_mm, border=True)` | The lines as `TracePath`s |
+| `mondrian_trace(id, tool, origin_mm, side_mm, top_z_mm, depth_z_mm, stepdown_mm, clearance_z_mm, border=True, ...)` | A `Trace` over those paths |
+| `mondrian_mark(id, tool, parts, origin_mm, side_mm, feed_mm_min, mark_height_mm, border=True, ...)` | A `ThermalMark` over those paths |
+
+| Parameter | Meaning |
+| --- | --- |
+| `origin_mm` | The square's lower-left corner (x, y) in the setup's frame |
+| `side_mm` | The square's side. The pattern only scales: at 100 mm the narrowest rectangle is 2.49 mm wide and the widest is 95.5 mm long |
+| `border` | `True` (default) also traces the square's outline. `False` traces the 41 inner lines only, for a panel whose edge is cut or already there |
+| everything else | Passed to `Trace` or `ThermalMark` unchanged. Feeds, speeds, heights, power, mark width and tool numbers have no default here either |
+
+- **Each line once.** Edges shared by neighbouring rectangles, and edges that
+  continue each other in a straight line, are merged into whole straight
+  lines in exact integer arithmetic before anything is scaled. No stretch is
+  traced twice and no straight line is cut in pieces. In all there are 22.53
+  sides of line: the outline (4 sides) and 41 inner lines (18.53 sides).
+- **Exact joints.** Each coordinate is one of the source's whole numbers
+  scaled by one division, so the same line has the same coordinate wherever it
+  is used, and lines meet exactly.
+- **Order.** The outline comes first as one closed path, counter-clockwise
+  from `origin_mm`. The inner lines follow as one open path each, starting
+  from `origin_mm` and always taking the line with the nearest end next. The
+  order is the same on every run and keeps travel short (2.95 sides of rapid
+  travel between the inner lines); it is not claimed to be the shortest.
+- **Engraving.** The tool centre runs on the lines, so the groove's width is
+  the tool's. Choose the tool and depth for the narrowest rectangle at your
+  size. The inner lines are open paths, so `entry=RampEntry(...)` is refused
+  as for any open path.
+- **Marking.** `ThermalMark` proves every mark's width inside one part, and
+  the inner lines run out to the square's sides. Keep the square inside the
+  part by at least half the mark width plus `edge_clearance_mm`, with or
+  without the border; a square on the part's own outline is refused. Cut the
+  part out afterwards with `ThermalCut`.
+- **Refused** with a `ValueError` naming the argument and its value: an
+  `origin_mm` that is not two finite numbers, a `side_mm` that is not a finite
+  number above 0 or is too small for the lines to stay apart at that origin,
+  a `border` that is not `True` or `False`.
+- A relief panel (each rectangle pocketed to its own depth) is not provided:
+  a cutter confined to each rectangle leaves material standing in every
+  corner, so it needs more than one `Pocket` per rectangle to be right.
+
 ## Undercut: `Undercut`
 
 Required: `paths`, `tip_z_mm`, `entry_mm`, `clearance_z_mm`; optional

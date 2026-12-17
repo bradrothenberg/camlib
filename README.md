@@ -53,6 +53,7 @@ and writes G-code through a postprocessor you can read and change.
 | Trochoidal slot, chamfer, V-carve | Straight or curved slots; chamfer on top edges; deburring of horizontal and sloped edges; sharp-cornered V-carving of letters and logos |
 | Thread milling, tapping | Internal and external thread milling; rigid right- and left-hand tapping (G33.1, or G84/G74 where declared) |
 | Trace / engrave | Open or closed line/arc paths at depth, no radius offset; or the cutter beside an open path (left/right side offset) |
+| Perfect Mondrian partition panel | A pattern: a square divided into 42 rectangles of equal area, no two the same shape (a published, machine-checked partition), its lines engraved (`mondrian_trace`) or marked on sheet (`mondrian_mark`), each line once; no machining benefit claimed |
 | Undercut | T-slot, keyseat, lollipop and dovetail cutters under material, on tri-dexel stock (3D stock that holds undercuts) |
 | Supplied toolpath | Moves planned elsewhere, run unchanged as one operation of the job: same stock simulation, checks, export gate and posting; malformed moves refused by index |
 | Flat-area finishing | Horizontal faces at their exact heights, flat end mills |
@@ -195,4 +196,5 @@ above on every push and pull request.
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). Material from other projects is listed with its licence in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

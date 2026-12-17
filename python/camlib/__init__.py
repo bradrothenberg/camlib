@@ -222,6 +222,9 @@ _EXPORTS = {
         ("Nest", "NestPart", "NestPlacement", "NestResult", "Remnant", "Consumable", "SheetReport", "sheet_report"),
         "nesting",
     ),
+    **dict.fromkeys(
+        ("perfect_mondrian_rectangles", "perfect_mondrian_paths", "mondrian_trace", "mondrian_mark"), "mondrian"
+    ),
     "WorkFrame": "motion",
     **dict.fromkeys(("cutting_data", "CuttingData"), "cutting"),
     **dict.fromkeys(

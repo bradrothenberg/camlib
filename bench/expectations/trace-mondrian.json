@@ -1,0 +1,25 @@
+{
+  "name": "trace-mondrian",
+  "operations": {
+    "engrave": {
+      "air_cut_mm": 81.75,
+      "cut_mm": 1006.061,
+      "cycle_seconds_exact_stop": 137.832,
+      "cycle_seconds_tangent": 137.832,
+      "link_mm": 0.0,
+      "moves": 213,
+      "plunges": 42,
+      "rapid_mm": 204.823,
+      "removed_mm3": 28.662,
+      "retracts": 84
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 137.832,
+    "cycle_seconds_tangent": 137.832,
+    "material": null,
+    "moves": 213,
+    "post_error": null,
+    "posted_blocks": 236
+  }
+}

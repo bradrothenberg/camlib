@@ -1,4 +1,4 @@
-include Cargo.toml Cargo.lock README.md LICENSE
+include Cargo.toml Cargo.lock README.md LICENSE THIRD_PARTY_NOTICES.md licenses/Apache-2.0.txt
 recursive-include src *.rs
 recursive-include bindings *.toml *.rs
 recursive-include fixtures *.json *.NC *.MPF
