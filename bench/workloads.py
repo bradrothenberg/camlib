@@ -1657,6 +1657,8 @@ WORKLOADS = (
         "Waterline finishing of a 45 degree cone with a bull-nose end mill",
         {"walls": ("Waterline", 46)},
         _waterline_bull_cone,
+    ),
+    Workload(
         "waterline-contained-bore",
         "mill",
         "Waterline finishing of a bore on a large plate, under a containment",

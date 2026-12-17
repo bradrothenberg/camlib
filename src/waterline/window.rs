@@ -101,6 +101,12 @@ fn inside(facet: &[Vec3; 3], rect: [f64; 4]) -> Vec<Vec3> {
             break;
         }
     }
+    // A corner of the rectangle on an edge of the facet is met by two of
+    // its sides: the same point twice. One point.
+    polygon.dedup();
+    if polygon.len() > 1 && polygon.first() == polygon.last() {
+        polygon.pop();
+    }
     polygon
 }
 
@@ -212,6 +218,20 @@ mod tests {
         assert!(super::cut(&plate, [-1., -1., 101., 61.], 0., 1e-5).is_none());
         // One clear of it leaves nothing: no cut surface either.
         assert!(super::cut(&plate, [200., 0., 210., 10.], 0., 1e-5).is_none());
+    }
+
+    #[test]
+    fn a_window_corner_on_a_facets_edge_is_one_point_of_the_cut() {
+        // The plate above is split along y = 0.6 x, which passes through
+        // the corner (50, 30) of that window: met by the side x = 50 and by
+        // the side y = 30. Twice the same point made every fan of the cut
+        // hold a facet of no area, and the facet was kept whole.
+        let facet = [[0., 0., 5.], [100., 60., 5.], [0., 60., 5.]];
+        let polygon = super::inside(&facet, [20., 10., 50., 30.]);
+        assert_eq!(polygon.len(), 3, "{polygon:?}");
+        for corner in [[20., 12., 5.], [50., 30., 5.], [20., 30., 5.]] {
+            assert!(polygon.contains(&corner), "{corner:?} {polygon:?}");
+        }
     }
 
     #[test]
