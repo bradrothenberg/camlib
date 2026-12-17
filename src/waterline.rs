@@ -1898,6 +1898,24 @@ impl WaterlinePlan {
     ) -> Result<Self, String> {
         cancelled(cancel)?;
         spec.grid()?;
+        // What lies below the floor is the machining base, as for the
+        // drop-cutter finishing operations: the surface is cut at the floor
+        // (`SurfaceMesh::above_floor`, whose error it adds to the mesh's) and
+        // the base plane stands for the rest. A part on a block is then
+        // given with the floor at the block's top, the same floor its
+        // shallow passes take (`steep_and_shallow`); without this the level
+        // contours refused any vertex under the floor.
+        if op
+            .surface
+            .triangles
+            .iter()
+            .flatten()
+            .any(|p| p[2] < op.floor_z_mm)
+        {
+            op.surface = op
+                .surface
+                .above_floor(op.floor_z_mm, op.tolerance_mm, cancel)?;
+        }
         let prepared = tool.prepare()?;
         let cutter = prepared.cutter().definition();
         let radius = cutter.diameter_mm / 2.;

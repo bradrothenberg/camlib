@@ -65,7 +65,7 @@ def bull_waterline_job(mesh=None):
 BALL = 3.0
 
 
-def ball_waterline_job(mesh=None, top_z_mm=35.0, bottom_z_mm=10.5):
+def ball_waterline_job(mesh=None, top_z_mm=35.0, bottom_z_mm=10.5, floor_z_mm=0.0):
     """A 6 mm ball end mill down the same cone, a level a millimetre. The cone stands on the centre of the stock, and
     so of the contouring grid: its levels are circles about a grid corner."""
     mesh = mesh or surface()
@@ -75,7 +75,7 @@ def ball_waterline_job(mesh=None, top_z_mm=35.0, bottom_z_mm=10.5):
         "walls",
         tool,
         surface=mesh,
-        floor_z_mm=0.0,
+        floor_z_mm=floor_z_mm,
         top_z_mm=top_z_mm,
         bottom_z_mm=bottom_z_mm,
         stepdown_mm=1.0,

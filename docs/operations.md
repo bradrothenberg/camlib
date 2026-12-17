@@ -2867,7 +2867,11 @@ remains in effect. Check the posted result before tightening it.
 
 Required: `surface`, `floor_z_mm`, `top_z_mm`, `bottom_z_mm`, `stepdown_mm`,
 `clearance_z_mm`. Ball end mill contours at constant Z, the complement of
-parallel finishing on steep walls. A flat end mill's contours are the exact
+parallel finishing on steep walls. `floor_z_mm` is the machining base, as for
+the drop-cutter operations: what the surface has below it is cut away at the
+floor and the base plane stands for it, so a part on a block may be given
+with the floor at the block's top (the floor `steep_and_shallow` hands to
+both of its operations). No level is cut below the floor. A flat end mill's contours are the exact
 offset of the part's outline above each level; a bull nose's are built the
 same way in thin bands over its corner height, never closer than allowed.
 Each band is grown by the largest reach of the corner in it, a few hundredths
