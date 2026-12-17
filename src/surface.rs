@@ -807,6 +807,23 @@ impl SurfaceMesh {
         Ok(result)
     }
 }
+/// How far apart, as a part of their size, the three heights of a facet may
+/// be for it to count as level (`level_height`).
+const LEVEL_SPREAD: f64 = 1e-12;
+
+/// The height of a level facet, or None for one that is not level. A CAD
+/// tessellation of a level face gives its vertices heights a few units in
+/// the last place apart (10 and 9.999999999999968 on one block top), so
+/// level is to within `LEVEL_SPREAD` of the heights' size, and the height is
+/// the lowest corner's: the facet is nowhere below it, so a ball resting on
+/// a plane at that height is nowhere higher than one resting on the facet
+/// by more than the spread, which the callers' own guards exceed.
+fn level_height(p: [Vec3; 3]) -> Option<f64> {
+    let low = p[0][2].min(p[1][2]).min(p[2][2]);
+    let high = p[0][2].max(p[1][2]).max(p[2][2]);
+    (high - low <= LEVEL_SPREAD * (1. + low.abs().max(high.abs()))).then_some(low)
+}
+
 impl PreparedSurface {
     pub(crate) fn allocation_bytes(&self) -> u128 {
         preparation_bytes(self.triangles.capacity(), self.nodes.capacity())
@@ -1189,11 +1206,10 @@ impl PreparedSurface {
                 max[i] = max[i].max(t.max[i]);
             }
             normal = add(normal, t.normal);
-            if t.p[0][2] == t.p[1][2]
-                && t.p[1][2] == t.p[2][2]
-                && horizontal_top.is_none_or(|z| !t.p[0][2].total_cmp(&z).is_lt())
+            if let Some(z) = level_height(t.p)
+                && horizontal_top.is_none_or(|top| !z.total_cmp(&top).is_lt())
             {
-                horizontal_top = Some(t.p[0][2]);
+                horizontal_top = Some(z);
             }
         }
         // MAX projection over every vertex establishes the enclosing halfspace.
@@ -1514,9 +1530,11 @@ impl PreparedSurface {
                 work.contact_tests += 1;
                 let triangle = &self.triangles[index];
                 let p = triangle.p;
-                if p[0][2] != p[1][2] || p[1][2] != p[2][2] || p[0][2] < threshold {
+                // A level facet: to within rounding (`level_height`), at its
+                // lowest corner's height, which is never above the facet.
+                let Some(level) = level_height(p).filter(|z| *z >= threshold) else {
                     continue;
-                }
+                };
                 let sign = orientation(p[0], p[1], p[2], 2).signum();
                 if sign == 0. {
                     continue;
@@ -1552,7 +1570,7 @@ impl PreparedSurface {
                     if left >= right {
                         break;
                     }
-                    if inside(p, point(left, p[0][2]), 2) && inside(p, point(right, p[0][2]), 2) {
+                    if inside(p, point(left, level), 2) && inside(p, point(right, level), 2) {
                         accepted = Some((left, right));
                         break;
                     }
@@ -1560,7 +1578,7 @@ impl PreparedSurface {
                 }
                 if let Some(interval) = accepted {
                     intervals.push(interval);
-                    height = height.min(p[0][2]);
+                    height = height.min(level);
                 }
             }
         }
@@ -2043,5 +2061,63 @@ mod preparation_tests {
         });
         assert!(error.contains("surface preparation needs"), "{error}");
         assert_eq!(polls.get(), 1, "examined facets before guarding BVH memory");
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn a_facet_is_level_to_rounding_at_its_lowest_corner() {
+        // As a CAD tessellation gives a level face.
+        let p = [
+            [0., 0., 10.],
+            [5., 0., 9.999_999_999_999_968],
+            [0., 5., 10.000_000_000_000_002],
+        ];
+        assert_eq!(level_height(p), Some(9.999_999_999_999_968));
+        assert_eq!(
+            level_height([[0., 0., 3.], [1., 0., 3.], [0., 1., 3.]]),
+            Some(3.)
+        );
+        // A slope of a nanometre over 5 mm is not level.
+        assert_eq!(
+            level_height([[0., 0., 10.], [5., 0., 10.000_000_001], [0., 5., 10.]]),
+            None
+        );
+        assert_eq!(
+            level_height([[0., 0., 0.], [5., 0., 1e-9], [0., 5., 0.]]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_level_face_with_rounding_in_its_heights_supports_a_flat_cut_across_its_seams() {
+        // A 20 x 10 face as a fan of triangles from one corner to points along its far sides, their heights a
+        // few units in the last place apart.
+        let cancel = || false;
+        let z = [5., 5.000_000_000_000_001, 4.999_999_999_999_999];
+        let rim: Vec<Vec3> = (0..=20)
+            .map(|k| [k as f64, 10., z[k % 3]])
+            .chain((0..10).rev().map(|k| [20., k as f64, z[k % 3]]))
+            .collect();
+        let triangles: Vec<[Vec3; 3]> =
+            rim.windows(2).map(|w| [[0., 0., 5.], w[1], w[0]]).collect();
+        let mesh = SurfaceMesh {
+            version: 1,
+            units: "mm".into(),
+            triangles: std::sync::Arc::new(triangles),
+            surface_error_mm: 0.,
+            source: serde_json::json!({}),
+        };
+        let surface = mesh.prepare(0., 1e-5, &cancel).unwrap();
+        // A ball of radius 3 resting on it, moved across a dozen seams.
+        let mut work = SurfaceWork::default();
+        let excess = surface
+            .horizontal_excess_bound([2., 1.5, 8.], [18., 7.5, 8.], 3., 0.005, &mut work, &cancel)
+            .unwrap();
+        // Supported all the way: the excess is rounding, not a gap's cap.
+        assert!(excess.is_some_and(|e| e < 1e-9), "{excess:?}");
     }
 }

@@ -2227,11 +2227,7 @@ impl ParallelPlan {
         let lo = [spec.min_mm[0] - radius, spec.min_mm[1] - radius];
         let hi = [spec.max_mm[0] + radius, spec.max_mm[1] + radius];
         // Reserve part of the pattern error for the optional fitted arc.
-        let sagitta = if op.fit_arcs
-            && op.limits.is_none()
-            && op.rest_threshold_mm.is_none()
-            && (op.slope_from_deg, op.slope_to_deg) == (0., 90.)
-        {
+        let sagitta = if fine_chords(op) {
             op.path_error_mm / 4.
         } else {
             op.path_error_mm
@@ -2598,6 +2594,9 @@ impl ParallelPlan {
             [s.b[0], s.b[1], s.a[2]]
         }
     }
+    fn fine_chords(&self) -> bool {
+        fine_chords(&self.op)
+    }
     /// Try a bounded run of whole lifted segments. The tube enclosing the
     /// arc is checked with an enlarged protected ball and a smaller contact
     /// ball. These bound gouge and path excess at every point of the arc,
@@ -2613,30 +2612,56 @@ impl ParallelPlan {
             || (self.op.slope_from_deg, self.op.slope_to_deg) != (0., 90.)
             || !self.transition.is_empty()
             || !self.stack.is_empty()
-            || self.prepared_segment.is_some()
         {
             return Ok(None);
         }
         let budget = (self.op.path_error_mm / 2.).min((self.inflated - self.protected) / 2.);
         let mut work = self.report.work;
-        let vertices = &self.vertices[self.cursor..];
+        // Where the run starts: the vertex the tool is at. After a line,
+        // `next_cut` has the segment that follows it ready
+        // (`prepared_segment`) and the cursor on that segment's end, so the
+        // tool is at the vertex before the cursor; an arc from there takes
+        // that segment's place. (Refusing while a segment was ready meant no
+        // arc was ever tried after the first line of a pass, #23.)
+        let first = if self.prepared_segment.is_some() {
+            let Some(first) = self.cursor.checked_sub(1) else {
+                return Ok(None);
+            };
+            first
+        } else {
+            self.cursor
+        };
+        let vertices = &self.vertices[first..];
         let Some(&start) = vertices.first() else {
             return Ok(None);
         };
+        // A run at one height: to within rounding. The heights of a pass
+        // lifted onto a level face come out a few 1e-15 mm apart (each is
+        // its own contact solution), and asking them to be equal to the bit
+        // left a circle on a flat top as chords. What they differ by is
+        // added to the arc's band below, so it is paid for like the arc's
+        // own distance from the run.
+        let level = 16. * self.op.tolerance_mm;
         if start[0] != self.position[0]
             || start[1] != self.position[1]
-            || start[2] - self.tip_offset != self.position[2]
+            || (start[2] - self.tip_offset - self.position[2]).abs() > level
         {
             return Ok(None);
         }
         let n = vertices
             .iter()
-            .take(17)
-            .take_while(|p| p[2] == start[2])
+            .take(FITTED_RUN)
+            .take_while(|p| (p[2] - start[2]).abs() <= level)
             .count();
         // A shorter attempt keeps the same start and never consumes a
         // segment until an arc has been proved.
-        for count in [n, n.div_ceil(2), n.div_ceil(4)] {
+        for count in [
+            n,
+            n.div_ceil(2),
+            n.div_ceil(4),
+            n.div_ceil(8),
+            n.div_ceil(16),
+        ] {
             if count < 4 || budget <= 0. {
                 break;
             }
@@ -2645,6 +2670,17 @@ impl ParallelPlan {
             let Some((center, sweep, band)) = arc_band(&xy, budget) else {
                 continue;
             };
+            // The arc is cut at the height the tool is at; the run's
+            // vertices are within this of it.
+            let height = self.position[2] + self.tip_offset;
+            let rise = vertices
+                .iter()
+                .map(|p| (p[2] - height).abs())
+                .fold(0., f64::max);
+            let band = band + rise;
+            if band > budget {
+                continue;
+            }
             let mut maximum: f64 = 0.;
             let mut certified = true;
             for w in vertices.windows(2) {
@@ -2675,8 +2711,11 @@ impl ParallelPlan {
             if !certified {
                 continue;
             }
-            let mut end = vertices[count - 1];
-            end[2] -= self.tip_offset;
+            let end = [
+                vertices[count - 1][0],
+                vertices[count - 1][1],
+                self.position[2],
+            ];
             let curve = Curve::Arc {
                 start: self.position,
                 end,
@@ -2698,7 +2737,8 @@ impl ParallelPlan {
                 return Err("parallel planning cancelled".into());
             }
             let result = self.emit_curve(end, MoveKind::Cut, None, curve)?;
-            self.cursor += count - 1;
+            self.cursor = first + count - 1;
+            self.prepared_segment = None;
             self.report.work = work;
             self.report.max_certified_path_excess_mm = Some(
                 self.report
@@ -2810,9 +2850,22 @@ impl ParallelPlan {
                 break;
             }
             dropped.push(end);
+            // Vertices on one straight line are merged. With `fit_arcs` the
+            // pattern was chorded four times finer, to leave three quarters
+            // of the path error for an arc; where no arc is fitted (a
+            // sloping pass is not one), those three quarters go to merging
+            // chords instead: a chord may leave out vertices up to that far
+            // from it (the pattern is within the last quarter of the chords
+            // it was given as), so the option does not cost blocks where it
+            // cannot save them (#23).
+            let off_chord = if self.fine_chords() {
+                0.75 * self.op.path_error_mm
+            } else {
+                self.op.tolerance_mm
+            };
             if dropped
                 .iter()
-                .any(|q| xy_off_chord(*q, first.a, next.b) > self.op.tolerance_mm)
+                .any(|q| xy_off_chord(*q, first.a, next.b) > off_chord)
             {
                 break;
             }
@@ -3665,6 +3718,20 @@ impl ParallelPlan {
 /// Two-way distance bound between the line run and arc. Each source chord
 /// differs from the chord of its radially projected ends by at most the
 /// larger endpoint shift. The intervening minor arc adds its sagitta.
+/// Whether the pattern is chorded at a quarter of the path error, leaving
+/// the rest of it for a fitted arc or, where none is fitted, for merging
+/// chords.
+fn fine_chords<G>(op: &ParallelOperation<G>) -> bool {
+    op.fit_arcs
+        && op.limits.is_none()
+        && op.rest_threshold_mm.is_none()
+        && (op.slope_from_deg, op.slope_to_deg) == (0., 90.)
+}
+
+/// The most vertices of a run one fitted arc may take (`fitted_cut`): 128
+/// chords. It tries the whole run, then a half, down to a sixteenth of it.
+const FITTED_RUN: usize = 129;
+
 pub(crate) fn arc_band(xy: &[[f64; 2]], limit: f64) -> Option<([f64; 2], f64, f64)> {
     let (center, sweep) = crate::flat::fit_circle_run(xy, limit, metallic::hypot, metallic::atan2)?;
     if !(1e-8..=std::f64::consts::PI).contains(&sweep.abs()) {

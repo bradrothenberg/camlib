@@ -2277,7 +2277,16 @@ as `Spiral` to fit constant-depth XY cutting runs. The planner bounds the
 distance from the entire line run to each arc in both directions and
 rechecks continuous clearance and path excess with that bound. Runs with
 slope, rest or machining limits, and cuts requiring live-stock flute-depth
-admission continue to use lines. The report counts fitted arcs. To retain
+admission continue to use lines. The report counts fitted arcs. A run is at
+one depth to within rounding (the heights of a pass lifted onto a level CAD
+face come out a few 1e-15 mm apart, and a level facet's own corners likewise;
+what they differ by is counted in the arc's band), and one arc takes up to
+128 chords: a circle projected on a flat top is three arcs (#23; it was 284
+lines, since the pattern is chorded four times finer to leave room for the
+arc). Where no arc fits, as on a sloping pass, that room goes to merging the
+finer chords again wherever the merged chord holds the path error, so the
+option costs few blocks there (3% more on a 40 mm dome; fewer than without
+it where part of the pass is level). To retain
 G2/G3 where the machine and post precision allow it, use
 `LoweringOptions(native_arcs=True)`. Existing stock, machine and
 decoded-program verification still apply to the posted output.
