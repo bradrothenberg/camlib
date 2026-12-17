@@ -627,6 +627,10 @@ fn group_loops(
     Ok(components)
 }
 
+/// The sagitta of the chords of a swept disk's outline, as a part of its
+/// radius (`PreparedRegion::subtract_chain_sweeps`): 157 chords to a circle.
+const SWEEP_SAGITTA: f64 = 2e-4;
+
 impl PreparedRegion {
     pub fn definition(&self) -> &PlanarRegion {
         &self.definition
@@ -1023,9 +1027,10 @@ impl PreparedRegion {
     ///   offsetting with round joins and round ends (joined ends for a
     ///   closed chain). Clipper2 replaces each arc of the disc's boundary by
     ///   chords between points of the circle, which lie inside it
-    ///   (`close_protectively` relies on the same), at the chord error of
-    ///   the region's other chorded booleans, so a chain costs its vertices
-    ///   and one circle at its ends, not one circle per segment;
+    ///   (`close_protectively` relies on the same), with a sagitta of
+    ///   `SWEEP_SAGITTA` of the radius (or the chord error of the region's
+    ///   other chorded booleans where that is more), so a chain costs its
+    ///   vertices and one circle at its ends, not one circle per segment;
     /// * the chain's vertices and the offset's vertices are rounded to the
     ///   grid (at most 0.71 unit each), covered by sweeping a radius two grid
     ///   units smaller.
@@ -1080,7 +1085,16 @@ impl PreparedRegion {
                     clipper2_rust::EndType::Round
                 },
                 2.,
-                chord / grid,
+                // The sweep's own outline (the arcs round its joins and
+                // ends) is chorded at `SWEEP_SAGITTA` of its radius, not at
+                // the region's chord error: the chords lie inside the
+                // circle, so a coarser outline only takes less away, and
+                // what is left is still everything the sweep did not
+                // reach. At the region's chord error (an eighth of the
+                // tolerance) a 5 mm disk is a polygon of 4,400 sides, and
+                // every ring of a level was subtracted from every region
+                // still wanted at that cost.
+                (chord / grid).max(SWEEP_SAGITTA * units),
             );
             clipper.add_clip(&swept);
         }
