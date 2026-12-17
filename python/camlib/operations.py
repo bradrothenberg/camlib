@@ -830,7 +830,12 @@ class Reaming:
     machine's oriented stop.
     The tool (a reamer or boring bar, modeled as a flat cutter of its
     diameter) does not cut at its center: the stock must show each pilot
-    hole of ``pilot_diameter_mm`` open below the depth first."""
+    hole of ``pilot_diameter_mm`` open below the depth first.
+    ``ordering=HoleOrdering(machine, max_work)`` (#31) makes the holes in a
+    bounded shorter order, as ``Drilling``'s does: from the machine's motion
+    policy, the last given center kept last. The report's ``ordering`` gives
+    the order and the travel time it saves. Unset, the holes are made in the
+    order given."""
 
     id: str
     tool: object
@@ -852,6 +857,7 @@ class Reaming:
     spindle_stop: bool = False
     canned_cycle: bool = False
     fine_bore: "FineBore | None" = None
+    ordering: "HoleOrdering | None" = field(default=None, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "centers_mm", _freeze_hole_centers(self.centers_mm))
@@ -861,7 +867,9 @@ class Reaming:
         result.update(kind="reaming", tool=getattr(self.tool, "id", self.tool))
         if self.fine_bore is not None:
             result["fine_bore"] = {"shift_mm": self.fine_bore.shift_mm, "edge_angle_deg": self.fine_bore.edge_angle_deg}
-        for key in ("retract_z_mm", "feed_z_mm", "dwell_s", "fine_bore"):
+        if self.ordering is not None:
+            result["ordering"] = self.ordering.to_dict()
+        for key in ("retract_z_mm", "feed_z_mm", "dwell_s", "fine_bore", "ordering"):
             if result[key] is None:
                 result.pop(key)
         for key in ("spindle_stop", "canned_cycle"):

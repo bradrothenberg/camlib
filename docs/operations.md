@@ -1539,6 +1539,14 @@ cycle (the R plane is then also the height between holes, so `feed_z_mm` must
 equal `retract_z_mm`; it feeds out at `feed_mm_min`), written as one block per
 hole where the machine declares it and as explicit moves elsewhere.
 
+`ordering=HoleOrdering(machine, max_work)` (#31) makes the holes in a bounded
+shorter order, by the same routing as `Drilling`'s (see its section): from the
+machine's declared motion policy, within `max_work`, the last given center kept
+last. Every hole is reamed as before and checked as before; only the order and
+the travel between holes change. The report's `ordering` gives the order, the
+travel time of the given and the chosen order, and whether the work limit was
+reached. Unset, the holes are made in the order given.
+
 ### Fine boring
 
 `fine_bore` stops the spindle at depth with the bar's cutting edge pointing

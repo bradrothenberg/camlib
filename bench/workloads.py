@@ -87,6 +87,29 @@ def _drilling_order(optimized):
     return build
 
 
+def _reaming_order(optimized):
+    """Six holes drilled and reamed (#31): the reaming in the order given, or in its bounded shorter order."""
+
+    def build():
+        from camlib import HoleOrdering, OperationNode
+        from camlib.dynamics import MotionPolicy
+        from test_reaming_order import fixture
+
+        given, _, machine, _ = fixture()
+        if not optimized:
+            return _options(given)
+        # The same declared scalar dynamics as bench/run.py's timing model.
+        machine = replace(machine, motion_policy=MotionPolicy(1000, 6000))
+        setup = given.setups[0]
+        drill, ream = setup.operations
+        ordered = replace(ream.operation, ordering=HoleOrdering(machine, 10_000))
+        return _options(
+            replace(given, setups=(replace(setup, operations=(drill, OperationNode(ordered, sources=()))),))
+        )
+
+    return build
+
+
 def _drilling_multistart(nearest):
     """Matched hard-pattern control: baseline 2-opt versus its extra seed."""
 
@@ -1278,6 +1301,20 @@ WORKLOADS = (
         "Same six-hole pattern with bounded dynamics-aware 2-opt",
         {"holes": ("Drilling", 29)},
         _drilling_order(True),
+    ),
+    Workload(
+        "reaming-given-order",
+        "mill",
+        "Six holes drilled, then reamed in the order given",
+        {"drill": ("Drilling", 29), "bore": ("Reaming", 31)},
+        _reaming_order(False),
+    ),
+    Workload(
+        "reaming-ordered",
+        "mill",
+        "The same six holes reamed in their bounded shorter order",
+        {"drill": ("Drilling", 29), "bore": ("Reaming", 31)},
+        _reaming_order(True),
     ),
     Workload(
         "drilling-multistart-baseline",

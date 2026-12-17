@@ -1,0 +1,37 @@
+{
+  "name": "reaming-ordered",
+  "operations": {
+    "bore": {
+      "air_cut_mm": 42.0,
+      "cut_mm": 84.0,
+      "cycle_seconds_exact_stop": 51.949,
+      "cycle_seconds_tangent": 51.949,
+      "link_mm": 0.0,
+      "moves": 20,
+      "plunges": 6,
+      "rapid_mm": 82.0,
+      "removed_mm3": 40.32,
+      "retracts": 7
+    },
+    "drill": {
+      "air_cut_mm": 69.0,
+      "cut_mm": 132.0,
+      "cycle_seconds_exact_stop": 34.743,
+      "cycle_seconds_tangent": 34.743,
+      "link_mm": 0.0,
+      "moves": 24,
+      "plunges": 6,
+      "rapid_mm": 163.836,
+      "removed_mm3": 894.102,
+      "retracts": 6
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 86.691,
+    "cycle_seconds_tangent": 86.691,
+    "material": null,
+    "moves": 44,
+    "post_error": null,
+    "posted_blocks": 66
+  }
+}

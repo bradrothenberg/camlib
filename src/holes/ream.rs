@@ -61,6 +61,11 @@ pub struct ReamingOperation {
     /// Fine boring (G76): oriented stop and shift at depth, rapid out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fine_bore: Option<FineBore>,
+    /// The holes in a bounded shorter order (#31), as Drilling's: from the
+    /// machine's motion policy, the last given center kept last. Unset, the
+    /// holes are made in the order given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordering: Option<crate::ordering::HoleOrdering>,
 }
 
 /// Oriented spindle stop at the bottom of each bore, then a shift away from
@@ -87,6 +92,10 @@ pub struct ReamingReport {
     pub depth_z_mm: f64,
     pub proven_open_radius_mm: f64,
     pub completed_holes: usize,
+    /// The order the holes are made in and the travel it saves, when the
+    /// operation asks for one (`ordering`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordering: Option<crate::ordering::OrderingReport>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,7 +217,7 @@ impl ReamingPlan {
                 });
             }
         }
-        let core = Core {
+        let mut core = Core {
             id: op.id.clone(),
             tool: op.tool.clone(),
             centers: std::mem::take(&mut op.centers_mm),
@@ -229,6 +238,33 @@ impl ReamingPlan {
             drained: false,
         };
         core.validate(assembly, r, cancel)?;
+        // The holes in the order asked for (#31), by the same bounded
+        // routing as Drilling's: the checks that follow are every hole's,
+        // whatever their order.
+        let ordering = op
+            .ordering
+            .as_ref()
+            .map(|options| {
+                crate::ordering::holes(
+                    &core.centers,
+                    initial,
+                    core.clearance,
+                    core.tol,
+                    options,
+                    cancel,
+                )
+            })
+            .transpose()?;
+        if let Some(report) = &ordering {
+            let mut centers = Vec::with_capacity(core.centers.len());
+            for (i, &index) in report.order.iter().enumerate() {
+                if i % 256 == 0 && cancel.is_cancelled() {
+                    return Err("hole ordering cancelled; no result committed".into());
+                }
+                centers.push(core.centers[index]);
+            }
+            core.centers = centers;
+        }
         let heights = crate::heights::Heights::resolve(
             op.clearance_z_mm,
             op.retract_z_mm,
@@ -246,6 +282,7 @@ impl ReamingPlan {
             depth_z_mm: op.depth_z_mm,
             proven_open_radius_mm: (pilot - cell).max(pilot / 2.),
             completed_holes: 0,
+            ordering,
         };
         if op.canned_cycle && heights.feed != heights.retract {
             return Err(format!(
