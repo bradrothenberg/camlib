@@ -464,6 +464,7 @@ pub(super) fn prepare(
         loops: 0,
         removed_vertices: 0,
         max_normal_excess_mm: error,
+        grid_moves: 0,
         work: builder.work,
     };
     finish_contours(surface, rings, o, report, cancel)

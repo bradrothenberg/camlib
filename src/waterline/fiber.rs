@@ -23,6 +23,10 @@ pub(super) struct Fiber<'a> {
     pub protected: f64,
     pub error: f64,
     pub tolerance: f64,
+    /// Set when a cell was given up because the contour crosses one of its
+    /// edges at the corner itself (`cell`): no smaller cell helps there, as
+    /// a cell's corner is a corner of every cell it is halved into.
+    pub at_corner: std::sync::atomic::AtomicBool,
 }
 
 /// A cell edge, in finest-grid units: horizontal (y fixed) or vertical (x
@@ -471,6 +475,8 @@ impl Fiber<'_> {
                     // Near the corner, half way to it.
                     let step = w.min(left / 2.);
                     if step <= 4. * self.tolerance {
+                        self.at_corner
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
                         return Ok(None);
                     }
                     out.push([
@@ -921,6 +927,7 @@ mod tests {
             protected: 2.00016,
             error: 0.01,
             tolerance: 1e-5,
+            at_corner: std::sync::atomic::AtomicBool::new(false),
         };
         // One 0.64 mm cell from (11.98, 7.9) holds both pins, clear of its
         // corners by more than the level.

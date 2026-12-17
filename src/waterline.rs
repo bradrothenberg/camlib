@@ -55,6 +55,11 @@ pub struct LevelReport {
     pub loops: usize,
     pub removed_vertices: usize,
     pub max_normal_excess_mm: f64,
+    /// How many times the grid was moved before the level was proven on
+    /// coarse cells (`prepare_contours_with`, #46): the contour crossed a
+    /// cell's edge at its corner on the grids before. Skipped when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub grid_moves: usize,
     pub work: SurfaceWork,
 }
 pub struct WaterlineContours {
@@ -385,6 +390,47 @@ pub fn prepare_contours_with(
     workers: usize,
     cancel: &impl CancelSignal,
 ) -> Result<WaterlineContours, String> {
+    // A contour that crosses a cell's edge at the cell's corner cannot be
+    // proven in that cell, nor in any cell it is halved into: the corner is
+    // theirs too. Halving then runs down to the finest grid, some hundred
+    // thousand cells where a few thousand do (#46: 4 levels of 50 on a cone
+    // set on the grid's centre took two thirds of the planning). Such a
+    // level is contoured on a grid moved by an irrational part of a fiber
+    // cell instead: the contour is the same level set, proven on other
+    // cells. Only where the moved grids meet a corner too is it halved, as
+    // before.
+    for (k, part) in GRID_MOVES.iter().enumerate() {
+        let mut moved = o;
+        moved.xy_min_mm[0] -= part[0] * FIBER_CELL_MM;
+        moved.xy_min_mm[1] -= part[1] * FIBER_CELL_MM;
+        let last = k + 1 == GRID_MOVES.len();
+        if let Some(mut contours) = contours_on_grid(surface, moved, workers, !last, cancel)? {
+            contours.report.grid_moves = k;
+            return Ok(contours);
+        }
+    }
+    unreachable!("the last grid is halved to its finest cells")
+}
+
+/// How far the grid's low corner is moved, in fiber cells, for each try of
+/// `prepare_contours_with`: not at all, then by parts of the golden ratio
+/// (no two of the grids share a line).
+const GRID_MOVES: [[f64; 2]; 3] = [
+    [0., 0.],
+    [0.381_966_011_250_105, 0.276_393_202_250_021],
+    [0.723_606_797_749_979, 0.618_033_988_749_895],
+];
+
+/// `prepare_contours_with` on the grid `o` gives. `or_move`: return None,
+/// for the caller to move the grid, where the coarse cells cannot be proven
+/// because the contour passes through a cell corner.
+fn contours_on_grid(
+    surface: &PreparedSurface,
+    o: ContourOptions,
+    workers: usize,
+    or_move: bool,
+    cancel: &impl CancelSignal,
+) -> Result<Option<WaterlineContours>, String> {
     cancelled(cancel)?;
     let guard = 16. * o.tolerance_mm;
     if [
@@ -417,7 +463,7 @@ pub fn prepare_contours_with(
         cancel,
     )?;
     if o.method == ContourMethod::Support {
-        return support::prepare(surface, o, cancel);
+        return support::prepare(surface, o, cancel).map(Some);
     }
     let (span, depth) = quad_grid(&o);
     if depth > 24 {
@@ -443,6 +489,7 @@ pub fn prepare_contours_with(
         protected: o.protected_radius_mm,
         error: o.normal_error_mm,
         tolerance: o.tolerance_mm,
+        at_corner: std::sync::atomic::AtomicBool::new(false),
     };
     // A cell is skipped only when it is clear of the fiber level (half the
     // contour error beyond the inflated radius), which the fiber contours
@@ -606,12 +653,17 @@ pub fn prepare_contours_with(
                     loops: 0,
                     removed_vertices: 0,
                     max_normal_excess_mm: solved.excess,
+                    grid_moves: 0,
                     work: scan,
                 };
-                return finish_contours(surface, solved.loops, o, report, cancel);
+                return finish_contours(surface, solved.loops, o, report, cancel).map(Some);
             }
             Err(fiber::Refine::Fatal(e)) => return Err(e),
-            Err(fiber::Refine::Cell) => {}
+            Err(fiber::Refine::Cell) => {
+                if or_move && fiber.at_corner.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(None);
+                }
+            }
         }
         // The attempt's work counts, whether or not it was proven.
         scan = sum(scan, attempt);
@@ -681,9 +733,10 @@ pub fn prepare_contours_with(
         loops: 0,
         removed_vertices: 0,
         max_normal_excess_mm: max_excess,
+        grid_moves: 0,
         work: scan,
     };
-    finish_contours(surface, loops, o, report, cancel)
+    finish_contours(surface, loops, o, report, cancel).map(Some)
 }
 fn finish_contours(
     surface: &PreparedSurface,
