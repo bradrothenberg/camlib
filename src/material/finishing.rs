@@ -95,6 +95,7 @@ fn zero_summary() -> Summary {
         definite_cells: 0,
         possible_only_cells: 0,
         volume_mm3: [0.; 2],
+        definite_volume_mm3: 0.,
     }
 }
 #[derive(Debug, Serialize, Deserialize)]

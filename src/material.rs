@@ -24,7 +24,9 @@ pub use surface_target::{
     Definition, PreparedMaterial, PreparedSurfaceTarget, SurfaceEnclosure, SurfaceTarget,
 };
 pub(crate) use sweep_proof::SweepProof;
-pub use sweep_proof::SweepProofReport;
+pub use sweep_proof::{
+    SweepProofReport, UNPROVEN_WITNESSES, UndecidedCell, UnprovenMove, UnprovenReason,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,8 +275,16 @@ pub struct Summary {
     pub assessment: Assessment,
     pub definite_cells: usize,
     pub possible_only_cells: usize,
-    /// Raw physical excess volume, not a tolerance-subtracted volume.
+    /// Raw physical excess volume, not a tolerance-subtracted volume: every
+    /// cell's excess counts, the ones within tolerance too. A lower bound
+    /// above zero with no definite cell is excess within the tolerance
+    /// (grid, mesh and rounding bounds), not a gouge that was missed.
     pub volume_mm3: [f64; 2],
+    /// The part of the volume's lower bound that lies in the definite cells
+    /// (#667): excess that is certainly over the tolerance. Zero when
+    /// `definite_cells` is zero.
+    #[serde(default)]
+    pub definite_volume_mm3: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -427,6 +437,7 @@ impl Sum {
 struct Accumulator {
     lower: Sum,
     upper: Sum,
+    over: Sum,
     definite: usize,
     possible: usize,
 }
@@ -436,7 +447,10 @@ impl Accumulator {
         self.upper.add(height[1] * area * (1. + 32. * f64::EPSILON));
         let class = assess(height, tolerance);
         match class {
-            Assessment::DefiniteExcess => self.definite += 1,
+            Assessment::DefiniteExcess => {
+                self.definite += 1;
+                self.over.add(height[0] * area * (1. - 32. * f64::EPSILON));
+            }
             Assessment::PossibleExcess => self.possible += 1,
             _ => {}
         }
@@ -446,6 +460,7 @@ impl Accumulator {
         if unexamined > 0 {
             self.upper.add(unknown_volume);
         }
+        let lower = self.lower.bound(false);
         Summary {
             assessment: if unexamined > 0 {
                 Assessment::Incomplete
@@ -458,7 +473,9 @@ impl Accumulator {
             },
             definite_cells: self.definite,
             possible_only_cells: self.possible,
-            volume_mm3: [self.lower.bound(false), self.upper.bound(true)],
+            volume_mm3: [lower, self.upper.bound(true)],
+            // Both are lower bounds; the fewer terms of this one round less.
+            definite_volume_mm3: self.over.bound(false).min(lower),
         }
     }
 }
@@ -513,11 +530,7 @@ impl PreparedTarget {
         cancel: &impl CancelSignal,
     ) -> Result<(Report, SweepProofReport), String> {
         let (report, decided) = check_material(self, heights, context, Some(proof), cancel)?;
-        let mut account = proof.report(decided);
-        account.gouge_moves = report
-            .deepest_gouge
-            .as_ref()
-            .and_then(|g| proof.moves_reaching(g.cell_index as usize, g.actual_height_mm[1]));
+        let account = proof.account(decided, report.deepest_gouge.as_ref());
         Ok((report, account))
     }
 }
@@ -640,7 +653,7 @@ fn check_material(
     context: &Context,
     proof: Option<&SweepProof>,
     cancel: &impl CancelSignal,
-) -> Result<(Report, usize), String> {
+) -> Result<(Report, Decided), String> {
     let options = target.options();
     cancelled(cancel)?;
     let spec = &context.stock;
@@ -710,6 +723,7 @@ fn check_material(
     let (mut residual, mut gouge) = (Accumulator::default(), Accumulator::default());
     let mut decided = 0;
     let mut deepest_gouge: Option<GougeCell> = None;
+    let mut deepest_undecided: Option<GougeCell> = None;
     let area = step[0] * step[1];
     let magnitude = spec
         .min_mm
@@ -833,8 +847,27 @@ fn check_material(
                 // the possible-only gouge cells it rules out (no swept
                 // point deeper than the tolerance into the part, no
                 // unproven motion on the cell). Definite cells never.
-                if gc == Assessment::PossibleExcess && proof.is_some_and(|p| p.decides(i)) {
-                    decided += 1;
+                if gc == Assessment::PossibleExcess
+                    && let Some(proof) = proof
+                {
+                    if proof.decides(i) {
+                        decided += 1;
+                    } else if deepest_undecided
+                        .as_ref()
+                        .is_none_or(|d: &GougeCell| g[1] > d.gouge_height_mm[1])
+                    {
+                        deepest_undecided = Some(GougeCell {
+                            cell_index: i as u32,
+                            xy_mm: [
+                                spec.min_mm[0] + x as f64 * step[0],
+                                spec.min_mm[1] + y as f64 * step[1],
+                                spec.min_mm[0] + (x + 1) as f64 * step[0],
+                                spec.min_mm[1] + (y + 1) as f64 * step[1],
+                            ],
+                            actual_height_mm: actual,
+                            gouge_height_mm: g,
+                        });
+                    }
                 }
                 if gc == Assessment::DefiniteExcess
                     && deepest_gouge
@@ -910,5 +943,18 @@ fn check_material(
         deepest_gouge,
     };
     cancelled(cancel)?;
-    Ok((report, decided))
+    Ok((
+        report,
+        Decided {
+            cells: decided,
+            deepest_undecided,
+        },
+    ))
+}
+
+/// What the per-move proof settles of a material check's possible-only gouge
+/// cells: how many it decides, and the deepest it does not.
+pub(crate) struct Decided {
+    pub(crate) cells: usize,
+    pub(crate) deepest_undecided: Option<GougeCell>,
 }

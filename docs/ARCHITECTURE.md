@@ -328,6 +328,29 @@ none (its columns reach its box's faces).
   stock alone; the record's `sweep_proof`, beside it, gives the proven and
   unproven motions and the decided cells. `export.material_status(report,
   sweep_proof)` is clear when the proof decides every possible-only gouge cell.
+  The record also says which moves and where (#667). `unproven` lists the
+  first 64 unproven moves in stream order: `cursor` (the move's place in the
+  stream, as `gouge_moves` names moves), `motion` (its id), `operation`,
+  `tool`, `from_mm` and `to_mm` (the tool tip at the ends of the piece that
+  was not proven: the whole move, or the piece of an arc at the part) and
+  `reason`: `contact` (the tool, shrunk by the proof's margin, is not clear
+  of the part grown by its declared error there: it runs along a wall or
+  floor closer than the budget allows, or cuts into it), `below_floor` (a
+  prismatic target's floor), `tool_shape` (the assembly has no proof model
+  at this budget), `work_limit` (one move's proof work ran out) or
+  `no_proof` (`unavailable` says why, with the smallest gouge tolerance and
+  the largest target error that would give the proof a budget, #668).
+  `undecided` is the possible-only gouge cell the proof does not decide with
+  the largest possible depth (`cell`: its XY box, the stock's height bounds
+  and the bounds on its depth below the part) and `moves`, the unproven moves
+  that reach it. Not proven is not a gouge: these say where to look. Both
+  lists need the whole history, as `gouge_moves` does: a stream resumed from
+  a checkpoint has the counts but not the moves, and leaves them out.
+  A summary's `volume_mm3` is raw excess over every cell, the ones within
+  tolerance included, so a gouge volume whose lower bound is above zero with
+  `definite_cells` 0 is excess inside the tolerance (grid, mesh and rounding
+  bounds), not a gouge that went unflagged; `definite_volume_mm3` is the part
+  of that lower bound in the definite cells, zero when there are none.
   A cell is decided only when every motion since the raw stock was proven:
   a producer's checkpoint keeps each proof's state (history flag, proven and
   unproven counts, and the touched cells, one bit per cell, run-length coded

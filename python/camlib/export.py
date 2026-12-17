@@ -143,8 +143,52 @@ def _material(report):
             text += (
                 f"; per-move proof: {proof['unproven_moves']} of {proof['proven_moves'] + proof['unproven_moves']} "
                 f"moves not proven within {proof['tolerance_mm']} mm"
+                f"{_unproven_moves(proof)}"
                 f"{_tangent_bound(proof, report.get('posted_words'))}"
             )
+    return text
+
+
+_UNPROVEN = dict(
+    no_proof="no move can be proven",
+    tool_shape="the tool's shape has no proof at this tolerance",
+    contact="the tool is not clear of the part by the proof's margin: it runs along a wall or floor, or cuts into it",
+    below_floor="the tool reaches below the target's floor",
+    work_limit="the proof's work limit for one move ran out",
+)
+
+
+def _unproven_moves(proof):
+    """Which moves were not proven, where and why (#667).
+
+    The first of them in full and the operations of the rest that the proof
+    lists (``sweep_proof['unproven']``, at most 64), and the deepest cell it
+    leaves undecided with the moves that reach it.
+    """
+    listed = proof.get("unproven")
+    text = ""
+    if listed:
+        first = listed[0]
+        operations = list(dict.fromkeys(move["operation"] for move in listed))
+        where = " to ".join("X{:.3f} Y{:.3f} Z{:.3f}".format(*first[end]) for end in ("from_mm", "to_mm"))
+        text += (
+            f": the first is move {first['cursor']} of operation {first['operation']!r}, tool tip {where} "
+            f"({_UNPROVEN.get(first['reason'], first['reason'])})"
+        )
+        rest = proof["unproven_moves"] - len(listed)
+        text += f"; sweep_proof['unproven'] lists {'the first ' if rest else 'all '}{len(listed)}"
+        text += f", in operation{'s' if len(operations) > 1 else ''} {', '.join(map(repr, operations))}"
+    cell = proof.get("undecided")
+    if cell is not None:
+        x0, y0, x1, y1 = cell["cell"]["xy_mm"]
+        text += (
+            f"; the deepest cell left undecided is at X{(x0 + x1) / 2:.3f} Y{(y0 + y1) / 2:.3f}, its stock between "
+            f"Z{cell['cell']['actual_height_mm'][0]:.3f} and Z{cell['cell']['actual_height_mm'][1]:.3f}, at most "
+            f"{cell['cell']['gouge_height_mm'][1]:.4f} mm below the part"
+        )
+        if cell.get("moves"):
+            text += f" (unproven moves reaching it: {', '.join(map(str, cell['moves'][:8]))}"
+            text += ", ...)" if len(cell["moves"]) > 8 else ")"
     return text
 
 

@@ -88,6 +88,74 @@ pub struct SweepProofReport {
     /// stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gouge_moves: Option<Vec<u64>>,
+    /// The first unproven moves in stream order (at most
+    /// `UNPROVEN_WITNESSES`), each with its operation, where the proof
+    /// stopped and why (#667). None when the proof did not record every
+    /// unproven move since the raw stock (a resumed checkpoint keeps the
+    /// counts and the touched cells, not the moves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven: Option<Vec<UnprovenMove>>,
+    /// The possible-only gouge cell the proof leaves undecided with the
+    /// largest possible depth, and the unproven moves that reach it (#667).
+    /// None when the proof decides every such cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undecided: Option<UndecidedCell>,
+}
+
+/// The most unproven moves a report lists; `unproven_moves` counts them all.
+pub const UNPROVEN_WITNESSES: usize = 64;
+
+/// Why a move was not proven within the tolerance (#667). Not proven is not
+/// a gouge: the stock comparison decides that; these say why the proof could
+/// not rule one out from the move alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnprovenReason {
+    /// No move can be proven; the report's `unavailable` says why.
+    NoProof,
+    /// The tool assembly's shape has no proof model at this budget (its
+    /// sections do not survive the erosion, or cannot be enclosed).
+    ToolShape,
+    /// Between `from_mm` and `to_mm` the tool, shrunk by the proof's margin,
+    /// is not clear of the part grown by its declared error: it runs along a
+    /// wall or floor closer than the budget allows, or cuts into the part.
+    Contact,
+    /// Between `from_mm` and `to_mm` the tool reaches below a prismatic
+    /// target's floor.
+    BelowFloor,
+    /// The proof's work limit for one move was used up before it was clear.
+    WorkLimit,
+}
+
+/// One unproven move (#667).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnprovenMove {
+    /// The move's stream cursor (as `gouge_moves` names moves).
+    pub cursor: u64,
+    /// The motion's own id.
+    pub motion: u64,
+    pub operation: String,
+    pub tool: String,
+    pub reason: UnprovenReason,
+    /// The tool tip at the ends of the piece of the move that was not
+    /// proven: the whole move, or the piece of an arc.
+    pub from_mm: Vec3,
+    pub to_mm: Vec3,
+}
+
+/// A possible-only gouge cell the proof does not decide (#667).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UndecidedCell {
+    /// The cell: its XY box, the stock's height bounds there and the bounds
+    /// on how far it lies below the part.
+    pub cell: super::GougeCell,
+    /// The unproven moves (stream cursors, in order) that can have cut the
+    /// stock there down to where it is; None when not every unproven move
+    /// since the raw stock was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<Vec<u64>>,
 }
 
 struct ToolProof {
@@ -215,7 +283,10 @@ pub(crate) struct SweepProof {
     tools: HashMap<String, Option<ToolProof>>,
     /// Only newly marked cells (and footprints) need undo if stream
     /// publication fails.
-    pending: Option<(u64, u64, Vec<usize>, usize)>,
+    pending: Option<(u64, u64, Vec<usize>, usize, usize)>,
+    /// The first unproven moves (`UNPROVEN_WITNESSES`), complete with
+    /// `footprints`.
+    witnesses: Vec<UnprovenMove>,
     /// The stream cursor of the motion being proven (`begin_motion`).
     current: u64,
     /// Each unproven motion's cursor, its path's XY bounds
@@ -231,6 +302,34 @@ pub(crate) struct SweepProof {
     footprints_complete: bool,
     seen: Vec<u32>,
     stamp: u32,
+}
+
+/// Why there is no proof, and the two numbers that give one (#668): the
+/// budget is the gouge tolerance less the target's own error and the
+/// numerical guard, and must be positive. `least` is the smallest gouge
+/// tolerance (to a nanometre, rounded up) that leaves one for this target;
+/// `most` the largest target error (rounded down) that leaves one at this
+/// tolerance. Neither is applied: the tolerance is the caller's policy.
+fn no_budget(
+    what: &str,
+    tolerance: f64,
+    error: f64,
+    guard: f64,
+    smaller: &str,
+    how: &str,
+) -> String {
+    let least = ((error + guard) * 1e6).floor() / 1e6 + 1e-6;
+    let most = ((tolerance - guard) * 1e6).ceil() / 1e6 - 1e-6;
+    let refine = if most > 0. {
+        format!("or {smaller} at most {most:.6} mm ({how})")
+    } else {
+        format!(
+            "no target error is small enough at this tolerance (the numerical guard alone, {guard:e} mm, is not under it)"
+        )
+    };
+    format!(
+        "the effective gouge tolerance {tolerance} mm and {what} {error} mm leave no proof budget after numerical guards: the tolerance must be above the target's error and the {guard:e} mm guard. Either state a gouge tolerance of at least {least:.6} mm (Options(gouge_tolerance_mm=...): the budget is what it leaves above the error, and each move's own path error is spent from it), {refine}"
+    )
 }
 
 impl SweepProof {
@@ -250,7 +349,8 @@ impl SweepProof {
             .map(f64::abs)
             .fold(1., f64::max);
         // Strict margin for the containment argument and binary64 rounding.
-        let budget = tolerance - surface_error - 1024. * f64::EPSILON * scale;
+        let guard = 1024. * f64::EPSILON * scale;
+        let budget = tolerance - surface_error - guard;
         let (geometry, unavailable) = if budget > 0. {
             // Below the stock box there is no stock to gouge: the base plane
             // binds only when it lies above the stock's bottom.
@@ -271,8 +371,13 @@ impl SweepProof {
         } else {
             (
                 None,
-                Some(format!(
-                    "the effective gouge tolerance {tolerance} mm and target mesh surface error {surface_error} mm leave no proof budget after numerical guards; refine the source enclosure or explicitly revise the declared gouge policy"
+                Some(no_budget(
+                    "target mesh surface error",
+                    tolerance,
+                    surface_error,
+                    guard,
+                    "a target mesh whose surface_error_mm is",
+                    "camlib.cadquery.export_surface_mesh(max_error_mm=...) of that or less",
                 )),
             )
         };
@@ -312,7 +417,8 @@ impl SweepProof {
             .chain(spec.max_mm)
             .map(f64::abs)
             .fold(1., f64::max);
-        let budget = tolerance - surface_error - 1024. * f64::EPSILON * scale;
+        let guard = 1024. * f64::EPSILON * scale;
+        let budget = tolerance - surface_error - guard;
         let (geometry, unavailable) = if budget > 0. {
             (
                 Some(Geometry::Prism {
@@ -326,8 +432,13 @@ impl SweepProof {
         } else {
             (
                 None,
-                Some(format!(
-                    "the effective gouge tolerance {tolerance} mm and target boundary and floor error {surface_error} mm leave no proof budget after numerical guards; refine the source enclosure or explicitly revise the declared gouge policy"
+                Some(no_budget(
+                    "target boundary and floor error",
+                    tolerance,
+                    surface_error,
+                    guard,
+                    "a target whose boundary and floor error is",
+                    "its region's boundary error, the geometry tolerance and Target.floor_error_mm",
                 )),
             )
         };
@@ -377,6 +488,7 @@ impl SweepProof {
             pending: None,
             current: 0,
             footprints: Vec::new(),
+            witnesses: Vec::new(),
             tiers: Vec::new(),
             tier_of: HashMap::new(),
             footprints_complete: history_complete,
@@ -388,16 +500,23 @@ impl SweepProof {
     /// `completed`: the stream cursor of the motion about to be proven.
     pub(crate) fn begin_motion(&mut self, completed: u64) {
         self.current = completed;
-        self.pending = Some((self.proven, self.unproven, vec![], self.footprints.len()));
+        self.pending = Some((
+            self.proven,
+            self.unproven,
+            vec![],
+            self.footprints.len(),
+            self.witnesses.len(),
+        ));
     }
 
     pub(crate) fn finish_motion(&mut self, commit: bool) {
-        if let Some((proven, unproven, touched, footprints)) = self.pending.take()
+        if let Some((proven, unproven, touched, footprints, witnesses)) = self.pending.take()
             && !commit
         {
             self.proven = proven;
             self.unproven = unproven;
             self.footprints.truncate(footprints);
+            self.witnesses.truncate(witnesses);
             for cell in touched {
                 self.touched[cell] = false;
             }
@@ -494,12 +613,24 @@ impl SweepProof {
         cancel: &impl CancelSignal,
     ) -> Result<(), String> {
         self.tool(tool)?;
-        let proven = self.prove(&tool.definition().id, motion, tolerance_mm, cancel)?;
-        if proven {
+        let Some((reason, from_mm, to_mm)) =
+            self.prove(&tool.definition().id, motion, tolerance_mm, cancel)?
+        else {
             self.proven += 1;
             return Ok(());
-        }
+        };
         self.unproven += 1;
+        if self.witnesses.len() < UNPROVEN_WITNESSES {
+            self.witnesses.push(UnprovenMove {
+                cursor: self.current,
+                motion: motion.id,
+                operation: motion.operation.clone(),
+                tool: motion.tool.clone(),
+                reason,
+                from_mm,
+                to_mm,
+            });
+        }
         let reach = match self.tools.get(&tool.definition().id) {
             Some(Some(p)) => p.reach,
             _ => tool
@@ -562,7 +693,7 @@ impl SweepProof {
             for y in y0..=y1 {
                 for cell in y * self.nx + x0..=y * self.nx + x1 {
                     if !self.touched[cell] {
-                        if let Some((_, _, touched, _)) = &mut self.pending {
+                        if let Some((_, _, touched, _, _)) = &mut self.pending {
                             touched.push(cell);
                         }
                         self.touched[cell] = true;
@@ -579,9 +710,18 @@ impl SweepProof {
         motion: &Motion,
         tolerance_mm: f64,
         cancel: &impl CancelSignal,
-    ) -> Result<bool, String> {
-        let (Some(geometry), Some(Some(proof))) = (&self.geometry, self.tools.get(tool)) else {
-            return Ok(false);
+    ) -> Result<Option<(UnprovenReason, Vec3, Vec3)>, String> {
+        let ends = || -> Result<(Vec3, Vec3), String> {
+            let prepared = motion.curve.prepare(tolerance_mm)?;
+            Ok((prepared.position(0.)?, prepared.position(1.)?))
+        };
+        let Some(geometry) = &self.geometry else {
+            let (p, q) = ends()?;
+            return Ok(Some((UnprovenReason::NoProof, p, q)));
+        };
+        let Some(Some(proof)) = self.tools.get(tool) else {
+            let (p, q) = ends()?;
+            return Ok(Some((UnprovenReason::ToolShape, p, q)));
         };
         let a = proof.erosion;
         let source_error = self.surface_error;
@@ -592,7 +732,8 @@ impl SweepProof {
                          lift: f64,
                          seen: &mut [u32],
                          stamp: &mut u32|
-         -> Result<bool, String> {
+         -> Result<Option<UnprovenReason>, String> {
+            let contact = |clear: bool| (!clear).then_some(UnprovenReason::Contact);
             let sections = proof
                 .sections
                 .iter()
@@ -614,31 +755,33 @@ impl SweepProof {
                     let checks = sections.len() as u64 + u64::from(proof.end.is_some());
                     let pairs = (index.len() as u64).saturating_mul(checks);
                     if pairs > remaining_pairs {
-                        return Ok(false);
+                        return Ok(Some(UnprovenReason::WorkLimit));
                     }
                     remaining_pairs -= pairs;
                     // The eroded end E ⊕ B_e ⊕ (radial growth): radius
                     // R - a + e + grow, corner rc - a + e, lowered by e.
-                    Ok((sections.is_empty()
-                        || index.sections_chord_clear(
-                            p,
-                            q,
-                            &sections,
-                            source_error + lift - a,
-                            seen,
-                            stamp,
-                        ))
-                        && proof.end.is_none_or(|[r, rc]| {
-                            index.bull_chord_bound_clear(
+                    Ok(contact(
+                        (sections.is_empty()
+                            || index.sections_chord_clear(
                                 p,
                                 q,
-                                r + source_error + grow,
-                                rc + source_error,
+                                &sections,
                                 source_error + lift - a,
                                 seen,
                                 stamp,
-                            )
-                        }))
+                            ))
+                            && proof.end.is_none_or(|[r, rc]| {
+                                index.bull_chord_bound_clear(
+                                    p,
+                                    q,
+                                    r + source_error + grow,
+                                    rc + source_error,
+                                    source_error + lift - a,
+                                    seen,
+                                    stamp,
+                                )
+                            }),
+                    ))
                 }
                 Geometry::Prism {
                     region,
@@ -662,7 +805,7 @@ impl SweepProof {
                     let tip = p[2].min(q[2]) + a - source_error - lift;
                     if *local {
                         let Some(floor) = floor else {
-                            return Ok(true);
+                            return Ok(None);
                         };
                         let rho = sections
                             .iter()
@@ -670,7 +813,7 @@ impl SweepProof {
                             .map(|s| s.r1)
                             .fold(f64::NEG_INFINITY, f64::max);
                         return if rho == f64::NEG_INFINITY {
-                            Ok(true)
+                            Ok(None)
                         } else {
                             Geometry::segment_clearance(
                                 region,
@@ -679,12 +822,13 @@ impl SweepProof {
                                 rho,
                                 false,
                             )
+                            .map(contact)
                         };
                     }
                     if let Some(f) = floor
                         && tip + sections.iter().map(|s| s.z0).fold(f64::INFINITY, f64::min) < *f
                     {
-                        return Ok(false);
+                        return Ok(Some(UnprovenReason::BelowFloor));
                     }
                     // Every section reaching below the stock top must stay
                     // inside the region, at its full radius (conservative).
@@ -694,16 +838,18 @@ impl SweepProof {
                         .map(|s| s.r1)
                         .fold(f64::NEG_INFINITY, f64::max);
                     if rho == f64::NEG_INFINITY {
-                        return Ok(true);
+                        return Ok(None);
                     }
                     Geometry::segment_clearance(region, [p[0], p[1]], [q[0], q[1]], rho, true)
+                        .map(contact)
                 }
             }
         };
         let curve = &motion.curve;
         match *curve {
             Curve::Line { start, end } => {
-                chord(start, end, 0., 0., &mut self.seen, &mut self.stamp)
+                Ok(chord(start, end, 0., 0., &mut self.seen, &mut self.stamp)?
+                    .map(|reason| (reason, start, end)))
             }
             Curve::Arc {
                 start,
@@ -754,7 +900,7 @@ impl SweepProof {
                 while let Some((f0, f1)) = stack.pop() {
                     chords += 1;
                     if chords > 100_000 {
-                        return Ok(false);
+                        return Ok(Some((UnprovenReason::WorkLimit, start, end)));
                     }
                     if chords.is_multiple_of(256) && cancel.is_cancelled() {
                         return Err("material sweep proof cancelled".into());
@@ -767,17 +913,18 @@ impl SweepProof {
                         grow
                     };
                     let (p, q) = (prepared.position(f0)?, prepared.position(f1)?);
-                    if chord(p, q, grow, lift, &mut self.seen, &mut self.stamp)? {
+                    let Some(reason) = chord(p, q, grow, lift, &mut self.seen, &mut self.stamp)?
+                    else {
                         continue;
-                    }
+                    };
                     if d <= a / 4. {
-                        return Ok(false);
+                        return Ok(Some((reason, p, q)));
                     }
                     let m = (f0 + f1) / 2.;
                     stack.push((m, f1));
                     stack.push((f0, m));
                 }
-                Ok(true)
+                Ok(None)
             }
         }
     }
@@ -907,6 +1054,7 @@ impl SweepProof {
         self.touched = state.touched;
         // The state keeps which cells were touched, not by which moves.
         self.footprints.clear();
+        self.witnesses.clear();
         self.footprints_complete = false;
     }
 
@@ -920,6 +1068,7 @@ impl SweepProof {
         self.unproven = 0;
         self.touched.fill(false);
         self.footprints.clear();
+        self.witnesses.clear();
         self.footprints_complete = fresh;
     }
 
@@ -980,7 +1129,30 @@ impl SweepProof {
                 })
             }),
             gouge_moves: None,
+            unproven: (self.history_complete && self.footprints_complete)
+                .then(|| self.witnesses.clone()),
+            undecided: None,
         }
+    }
+
+    /// The report of a material check: the proof's counts, the moves
+    /// reaching the deepest definite gouge, and the deepest possible-only
+    /// gouge cell the proof leaves undecided with the moves reaching it.
+    pub(crate) fn account(
+        &self,
+        decided: super::Decided,
+        deepest_gouge: Option<&super::GougeCell>,
+    ) -> SweepProofReport {
+        let mut report = self.report(decided.cells);
+        let reaching = |g: &super::GougeCell| {
+            self.moves_reaching(g.cell_index as usize, g.actual_height_mm[1])
+        };
+        report.gouge_moves = deepest_gouge.and_then(reaching);
+        report.undecided = decided.deepest_undecided.map(|cell| UndecidedCell {
+            moves: reaching(&cell),
+            cell,
+        });
+        report
     }
 }
 
@@ -1338,6 +1510,154 @@ mod tests {
         // Without the history from raw stock, none either.
         proof.reset(false);
         assert_eq!(proof.moves_reaching(cell(20.5, 12.5), 4.), None);
+    }
+
+    #[test]
+    fn unproven_moves_are_listed_with_where_and_why() {
+        // #667: the counts alone do not say which moves to look at.
+        let flat = tool(CutterShape::Flat).prepare().unwrap();
+        let run = || {
+            let mut proof = proof(0.02, 0., true);
+            // As above: 7 and 11 run into the x = 20 wall, 8 is clear, 9 is
+            // not committed. 12 is an arc that only touches the wall in its
+            // middle: from (26, 14) round (22, 10) to (26, 6), the 3 mm
+            // cutter 1 mm into the wall there and 3 mm clear at its ends.
+            for (completed, curve, commit) in [
+                (7, line([22., 12., 4.], [22., 13., 4.]), true),
+                (8, line([5., 5., 11.], [6., 5., 11.]), true),
+                (9, line([22., 12., 4.], [22., 13., 4.]), false),
+                (11, line([22., 14., 4.], [22., 15., 4.]), true),
+                (
+                    12,
+                    Curve::Arc {
+                        start: [26., 14., 4.],
+                        end: [26., 6., 4.],
+                        center: [26., 10., 4.],
+                        plane: Plane::Xy,
+                        sweep_rad: std::f64::consts::PI,
+                    },
+                    true,
+                ),
+            ] {
+                proof.begin_motion(completed);
+                proves(&mut proof, &flat, curve);
+                proof.finish_motion(commit);
+            }
+            proof
+        };
+        let mut proof = run();
+        let listed = proof.report(0).unproven.unwrap();
+        assert_eq!(proof.unproven, 3);
+        assert_eq!(
+            listed.iter().map(|m| m.cursor).collect::<Vec<_>>(),
+            [7, 11, 12]
+        );
+        assert_eq!(
+            listed[0],
+            UnprovenMove {
+                cursor: 7,
+                motion: 1,
+                operation: "op".into(),
+                tool: "t".into(),
+                reason: UnprovenReason::Contact,
+                from_mm: [22., 12., 4.],
+                to_mm: [22., 13., 4.],
+            }
+        );
+        // The arc's witness is the piece of it at the wall, not the arc:
+        // both ends on the circle, nearer the wall than the arc's own ends,
+        // and shorter than its 8 mm chord.
+        let arc = &listed[2];
+        assert_eq!(arc.reason, UnprovenReason::Contact);
+        for end in [arc.from_mm, arc.to_mm] {
+            assert!(((end[0] - 26.).hypot(end[1] - 10.) - 4.).abs() < 1e-9);
+            assert_eq!(end[2], 4.);
+            assert!(end[0] < 26.);
+        }
+        assert!((arc.from_mm[0] - arc.to_mm[0]).hypot(arc.from_mm[1] - arc.to_mm[1]) < 4.);
+        // The same run lists the same moves.
+        assert_eq!(run().report(0).unproven.unwrap(), listed);
+        // The list is capped; the count is not.
+        for completed in 20..20 + 2 * UNPROVEN_WITNESSES as u64 {
+            proof.begin_motion(completed);
+            proves(&mut proof, &flat, line([22., 12., 4.], [22., 13., 4.]));
+            proof.finish_motion(true);
+        }
+        let report = proof.report(0);
+        assert_eq!(report.unproven_moves, 3 + 2 * UNPROVEN_WITNESSES as u64);
+        let capped = report.unproven.unwrap();
+        assert_eq!(capped.len(), UNPROVEN_WITNESSES);
+        assert_eq!(capped[..3], listed[..]);
+        assert_eq!(capped[3].cursor, 20);
+        // A resumed state keeps the counts, not the moves: it says so by
+        // listing none, rather than listing only the moves since.
+        let state = proof.decode_state(&proof.state()).unwrap();
+        proof.apply_state(state, true);
+        assert_eq!(proof.report(0).unproven, None);
+        assert_eq!(
+            proof.report(0).unproven_moves,
+            3 + 2 * UNPROVEN_WITNESSES as u64
+        );
+        proof.reset(true);
+        assert_eq!(proof.report(0).unproven, Some(vec![]));
+        // With no budget every move is unproven for that reason.
+        let mut spent = super::SweepProof::new(
+            &target(0.004756823095924265),
+            Options::default(),
+            &spec(),
+            true,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        spent.begin_motion(1);
+        assert!(!proves(
+            &mut spent,
+            &flat,
+            line([5., 5., 11.], [6., 5., 11.])
+        ));
+        spent.finish_motion(true);
+        let report = spent.report(0);
+        assert_eq!(report.unproven.unwrap()[0].reason, UnprovenReason::NoProof);
+        // #668: and the report says what would give it one.
+        let said = report.unavailable.unwrap();
+        assert!(
+            said.contains("gouge tolerance of at least 0.004757 mm (Options(gouge_tolerance_mm=")
+                || said.contains(
+                    "gouge tolerance of at least 0.004758 mm (Options(gouge_tolerance_mm="
+                ),
+            "{said}"
+        );
+        assert!(
+            said.contains("surface_error_mm is at most 0.000999 mm"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_prismatic_targets_unproven_moves_say_floor_or_wall() {
+        let flat = tool(CutterShape::Flat).prepare().unwrap();
+        for (curve, reason) in [
+            (
+                line([2.99, 5., 6.], [2.99, 25., 6.]),
+                UnprovenReason::Contact,
+            ),
+            (
+                line([10., 5., 5.99], [30., 25., 5.99]),
+                UnprovenReason::BelowFloor,
+            ),
+        ] {
+            let mut p = prism(0.005, 0.0005);
+            p.begin_motion(3);
+            assert!(!proves(&mut p, &flat, curve.clone()));
+            p.finish_motion(true);
+            let listed = p.report(0).unproven.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!((listed[0].cursor, listed[0].reason), (3, reason));
+            let Curve::Line { start, end } = curve else {
+                unreachable!()
+            };
+            assert_eq!((listed[0].from_mm, listed[0].to_mm), (start, end));
+        }
     }
 
     #[test]
