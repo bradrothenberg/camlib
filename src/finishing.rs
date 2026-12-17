@@ -895,6 +895,35 @@ pub(crate) fn filter_runs(
     spacing: f64,
     mut keep: impl FnMut([f64; 2]) -> Result<bool, String>,
 ) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    filter_runs_by::<1>(passes, spacing, |p| Ok((!keep(p)?).then_some(0))).map(|(runs, _)| runs)
+}
+
+/// What `filter_runs_by` left out for one reason: the length along the
+/// passes (each sample left out counts the step to the next, so to within
+/// a `spacing` at each end of a stretch) and the number of stretches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Skipped {
+    pub length_mm: f64,
+    pub stretches: usize,
+}
+impl Skipped {
+    fn none(&self) -> bool {
+        self.stretches == 0
+    }
+}
+
+/// The runs kept, and per reason what was left out (`filter_runs_by`).
+type FilteredRuns<const N: usize> = (Vec<Vec<[f64; 2]>>, [Skipped; N]);
+
+/// `filter_runs`, with the reason a sample is left out: `skip` gives None
+/// for a sample that is kept, or which of `N` reasons leaves it out. Returns
+/// the runs and, per reason, what it left out. A stretch is a run of
+/// neighbouring samples of one pass left out for one reason.
+pub(crate) fn filter_runs_by<const N: usize>(
+    passes: Vec<Vec<[f64; 2]>>,
+    spacing: f64,
+    mut skip: impl FnMut([f64; 2]) -> Result<Option<usize>, String>,
+) -> Result<FilteredRuns<N>, String> {
     let mut samples = 0f64;
     for pass in &passes {
         for w in pass.windows(2) {
@@ -906,39 +935,56 @@ pub(crate) fn filter_runs(
     }
     crate::resources::check_memory(samples as u128 * 16, "limited passes")?;
     let mut out = vec![];
+    let mut skipped = [Skipped::default(); N];
     for pass in passes {
         let mut run: Vec<[f64; 2]> = vec![];
-        let mut visit = |p: [f64; 2], out: &mut Vec<Vec<[f64; 2]>>| -> Result<(), String> {
-            if keep(p)? {
-                if run.last() != Some(&p) {
-                    run.push(p);
+        // The reason the sample before this one was left out, in this pass.
+        let mut before: Option<usize> = None;
+        let mut visit =
+            |p: [f64; 2], step: f64, out: &mut Vec<Vec<[f64; 2]>>| -> Result<(), String> {
+                let reason = skip(p)?;
+                match reason {
+                    None => {
+                        if run.last() != Some(&p) {
+                            run.push(p);
+                        }
+                    }
+                    Some(why) => {
+                        if run.len() >= 2 {
+                            out.push(std::mem::take(&mut run));
+                        } else {
+                            run.clear();
+                        }
+                        skipped[why].length_mm += step;
+                        if before != Some(why) {
+                            skipped[why].stretches += 1;
+                        }
+                    }
                 }
-            } else if run.len() >= 2 {
-                out.push(std::mem::take(&mut run));
-            } else {
-                run.clear();
-            }
-            Ok(())
-        };
+                before = reason;
+                Ok(())
+            };
         for w in pass.windows(2) {
             let (a, b) = (w[0], w[1]);
-            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / spacing).ceil().max(1.) as usize;
+            let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let n = (length / spacing).ceil().max(1.) as usize;
             for k in 0..n {
                 let t = k as f64 / n as f64;
                 visit(
                     [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])],
+                    length / n as f64,
                     &mut out,
                 )?;
             }
         }
         if let Some(&last) = pass.last() {
-            visit(last, &mut out)?;
+            visit(last, 0., &mut out)?;
         }
         if run.len() >= 2 {
             out.push(run);
         }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 impl<G> ParallelOperation<G> {
     /// Raster row `row` is cut from the high end of the axis to the low end.
@@ -1072,6 +1118,17 @@ pub struct ParallelReport {
     /// Geodesic passes: the measured spacing and scallop (#12).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geodesic: Option<geodesic::GeodesicReport>,
+    /// What of the pattern was left out, and why (#42): where the stock is
+    /// already within the rest threshold, where the ball's contact is
+    /// outside the slope limits, and where the cutter is outside the
+    /// machining limits. Lengths are along the pattern in plan. Nothing of a
+    /// pattern is left out without being counted here or in `empty_cut_mm`.
+    #[serde(skip_serializing_if = "Skipped::none")]
+    pub skipped_by_rest: Skipped,
+    #[serde(skip_serializing_if = "Skipped::none")]
+    pub skipped_by_slope: Skipped,
+    #[serde(skip_serializing_if = "Skipped::none")]
+    pub skipped_by_limits: Skipped,
     /// Pass length left out because the cutter there is proven above the
     /// original stock top (`omit_empty_cuts`, #613), and how many stretches.
     #[serde(skip_serializing_if = "no_length")]
@@ -1938,6 +1995,7 @@ impl ParallelPlan {
                 ));
             }
         }
+        let mut skipped = [Skipped::default(); 3];
         let rows = if limited {
             let spacing = if op.stepover_mm > 0. {
                 (op.stepover_mm / 2.).min(radius / 4.)
@@ -1964,28 +2022,36 @@ impl ParallelPlan {
                         .min(l.contain_point_margin(contact)?)),
                 }
             };
-            passes = filter_runs(passes, spacing, |p| {
+            // Why a sample is left out (`skipped`): the stock there is
+            // within the rest threshold, the contact is outside the slope
+            // limits, or the cutter is outside the machining limits.
+            const REST: usize = 0;
+            const SLOPE: usize = 1;
+            const LIMITS: usize = 2;
+            let found;
+            (passes, found) = filter_runs_by::<3>(passes, spacing, |p| {
                 if let Some(f) = &flat {
                     let tip = f.tip(p);
                     if let (Some(map), Some(threshold)) = (&rest, op.rest_threshold_mm)
                         && !map.engaged(p, tip, radius, corner.unwrap(), threshold)
                     {
-                        return Ok(false);
+                        return Ok(Some(REST));
                     }
-                    return region_limits.as_ref().map_or(Ok(true), |l| {
-                        contained(l, p, p, tip - spacing).map(|m| m >= spacing / 2.)
+                    return region_limits.as_ref().map_or(Ok(None), |l| {
+                        contained(l, p, p, tip - spacing)
+                            .map(|m| (m < spacing / 2.).then_some(LIMITS))
                     });
                 }
                 let here = surface.contact(p, inflated, &mut slope_work, cancel)?;
                 if let (Some(map), Some(threshold)) = (&rest, op.rest_threshold_mm)
                     && !map.engaged(p, here.center_z - radius, radius, radius, threshold)
                 {
-                    return Ok(false);
+                    return Ok(Some(REST));
                 }
                 if let Some((lo, hi)) = limits {
                     let angle = here.contact_angle(inflated);
                     if angle < lo - guard_angle || angle > hi + guard_angle {
-                        return Ok(false);
+                        return Ok(Some(SLOPE));
                     }
                 }
                 // The cutter disk here, and to the next sample (half a
@@ -1995,10 +2061,11 @@ impl ParallelPlan {
                     && contained(l, p, here.contact_xy(p), here.center_z - radius - spacing)?
                         < spacing / 2.
                 {
-                    return Ok(false);
+                    return Ok(Some(LIMITS));
                 }
-                Ok(true)
+                Ok(None)
             })?;
+            skipped = found;
             if passes.is_empty() && rest.is_some() {
                 return Err(
                     "rest finishing selected no resolvable strokes above the threshold; completion remains unproven"
@@ -2104,6 +2171,9 @@ impl ParallelPlan {
             clearance_proof: "continuous segment clearance against downward-extruded triangles and base with the declared cutter profile; shank/holder above initial stock",
             surface_completion: "not_certified; path excess is bounded, whole-target scallop/unreachable regions require independent stock checks",
             geodesic: geodesic_report,
+            skipped_by_rest: skipped[0],
+            skipped_by_slope: skipped[1],
+            skipped_by_limits: skipped[2],
             empty_cut_mm,
             empty_cut_stretches,
         };
@@ -3688,6 +3758,38 @@ pub(crate) fn arc_band(xy: &[[f64; 2]], limit: f64) -> Option<([f64; 2], f64, f6
 }
 
 #[cfg(test)]
+#[test]
+fn filtered_runs_say_what_was_left_out_and_why() {
+    // One pass along X from 0 to 10, sampled every 0.5: left out for reason 0
+    // over [2, 4), for reason 1 over [4, 5) and again over [8, 9).
+    let pass = vec![[0., 0.], [10., 0.]];
+    let (runs, skipped) = filter_runs_by::<3>(vec![pass.clone(), pass], 0.5, |p| {
+        Ok(match p[0] {
+            x if (2.0..4.0).contains(&x) => Some(0),
+            x if (4.0..5.0).contains(&x) || (8.0..9.0).contains(&x) => Some(1),
+            _ => None,
+        })
+    })
+    .unwrap();
+    // Per pass: [0, 1.5], [5, 7.5] and [9, 10].
+    assert_eq!(runs.len(), 6);
+    assert_eq!(runs[0].first(), Some(&[0., 0.]));
+    assert_eq!(runs[0].last(), Some(&[1.5, 0.]));
+    assert_eq!(runs[2].last(), Some(&[10., 0.]));
+    // Twice (two passes): 2 mm in one stretch, and 1 + 1 mm in two.
+    assert_eq!(skipped[0].stretches, 2);
+    assert!((skipped[0].length_mm - 4.).abs() < 1e-9);
+    assert_eq!(skipped[1].stretches, 4);
+    assert!((skipped[1].length_mm - 4.).abs() < 1e-9);
+    assert_eq!(skipped[2], Skipped::default());
+    // The plain filter gives the same runs.
+    let plain = filter_runs(vec![vec![[0., 0.], [10., 0.]]], 0.5, |p| {
+        Ok(!(2.0..5.0).contains(&p[0]) && !(8.0..9.0).contains(&p[0]))
+    })
+    .unwrap();
+    assert_eq!(plain, runs[..3].to_vec());
+}
+
 #[test]
 fn arc_band_tests_the_interior_and_refuses_backtracking() {
     let run = |step: f64| {

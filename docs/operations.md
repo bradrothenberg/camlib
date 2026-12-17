@@ -2947,7 +2947,12 @@ after the operations that left the material.
 The angle is between the tool axis and the ball's contact normal (0 on flats,
 90 against vertical walls). Passes are kept only where it lies within the
 limits (located to within a quarter of the tool radius); each kept run starts
-with a vertical plunge onto the surface. Over a convex edge the contact
+with a vertical plunge onto the surface. What the limits leave out of a
+pattern is counted in the report, never dropped unsaid (#42):
+`skipped_by_slope`, and likewise `skipped_by_rest` (stock already within
+the rest threshold) and `skipped_by_limits` (the cutter outside the
+machining limits), each with its length along the pattern in plan and its
+number of stretches. Over a convex edge the contact
 normal turns gradually, so a shallow pass may roll over the edge until the
 limit.
 
