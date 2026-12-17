@@ -929,6 +929,13 @@ def _lathe(**changes):
     return build
 
 
+def _lathe_near_net():
+    """The stepped shaft from a near-net blank (a casting or forging, #50): 2 mm of skin over its two diameters."""
+    from test_turning_near_net import near_net
+
+    return _options(near_net().job)
+
+
 def _lathe_face_finish():
     import camlib
     from test_turning import job
@@ -1752,6 +1759,13 @@ WORKLOADS = (
         "Face, rough and finish a stepped shaft",
         {"face": ("TurnFace", 49), "rough": ("TurnRough", 50), "finish": ("TurnFinish", 51)},
         _lathe(),
+    ),
+    Workload(
+        "lathe-shaft-near-net",
+        "lathe",
+        "Face, rough and finish the stepped shaft from a blank 2 mm over size",
+        {"face": ("TurnFace", 49), "rough": ("TurnRough", 50), "finish": ("TurnFinish", 51)},
+        _lathe_near_net,
     ),
     Workload(
         "lathe-shaft-face-finish",

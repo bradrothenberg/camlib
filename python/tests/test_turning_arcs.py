@@ -270,8 +270,8 @@ class TurningArcsTest(unittest.TestCase):
 # Exact SHA-256 of ROUNDED posted on main (507a56f) with setup tolerance 0.001
 # and machine tolerance 0.001 (machine tolerance no looser than setup's).
 ROUNDED_EQUAL_TOLERANCE_SHA256 = {
-    "fanuc_lathe_post": "6ba04fd4a5019abf4b15d48334ad4541a53e12b6b5ac3593c6b393a22e47a8ae",
-    "centroid_lathe_post": "71c109e173ebba1cd0d7f7eb62e36eade4f38c068aa2c3a257c60ba953be86c7",
+    "fanuc_lathe_post": "9a459c08b9311b59f9e07ac8ad2bb52e0eebaaa7ab65a672ac1d0d9c5cd7582a",
+    "centroid_lathe_post": "1e97320fcb40a430c6348c258b0be4649527702258d0bd840122b7734b476562",
 }
 
 

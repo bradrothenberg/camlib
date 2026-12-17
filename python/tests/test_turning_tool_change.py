@@ -936,8 +936,8 @@ class ByteIdentityTest(unittest.TestCase):
 # BEFORE_421 and in BOUNDED_NO_TRAVEL_7C7FFBC) differs from the earlier
 # commit's program by those blocks only.
 TIP_KEPT_SHA256 = {
-    "centroid_lathe_post": "081f1911962133d079b543323014b221f5d4672fb12db072d37ac894445aa56c",
-    "fanuc_lathe_post": "a6df6fcdb28fbc8fb764b330526bf1e6cceef3c807e0dc36df054581b2e0a770",
+    "centroid_lathe_post": "cdabbe0d8c36c893b1f585bbd6766348870f29c8fca231bc78d1d4210bf159f0",
+    "fanuc_lathe_post": "b15c9603db17eff135f163781351179d8c4fb2b315a388afa0d83083486c9cf7",
 }
 
 # What the three modes that existed before #421 compiled, declared and posted
@@ -952,23 +952,23 @@ BEFORE_421 = {
     "tip_kept": {
         "setup": "5292485d88d9bb47446b3139321c57bb0c092ade2fdb196e23228966b224d539",
         "centroid_lathe_post.machine": "c36c22928be5ea05f0b6b7a8b96f335f9806b05d8c2d26de464ed83776dec4a1",
-        "centroid_lathe_post.nc": "081f1911962133d079b543323014b221f5d4672fb12db072d37ac894445aa56c",
+        "centroid_lathe_post.nc": "cdabbe0d8c36c893b1f585bbd6766348870f29c8fca231bc78d1d4210bf159f0",
         "fanuc_lathe_post.machine": "33ff61b28314564f07948ec9eafae3f6f733915ead7f96cb929154b47da1f10a",
-        "fanuc_lathe_post.nc": "a6df6fcdb28fbc8fb764b330526bf1e6cceef3c807e0dc36df054581b2e0a770",
+        "fanuc_lathe_post.nc": "b15c9603db17eff135f163781351179d8c4fb2b315a388afa0d83083486c9cf7",
     },
     "carriage_kept": {
         "setup": "3ab045d70e0af676672ecaaf4021cd18882f9d493fec8da0a1cff2158d6439d3",
         "centroid_lathe_post.machine": "517dad99fd66f45055fd631480776a940839a52e0ae3df6abbeb5cf2c5bd4673",
-        "centroid_lathe_post.nc": "081f1911962133d079b543323014b221f5d4672fb12db072d37ac894445aa56c",
+        "centroid_lathe_post.nc": "cdabbe0d8c36c893b1f585bbd6766348870f29c8fca231bc78d1d4210bf159f0",
         "fanuc_lathe_post.machine": "65e53ee1e0a509c5ad25efadc5e28daa47afb0604c147c63b239993bf597e2ef",
-        "fanuc_lathe_post.nc": "a6df6fcdb28fbc8fb764b330526bf1e6cceef3c807e0dc36df054581b2e0a770",
+        "fanuc_lathe_post.nc": "b15c9603db17eff135f163781351179d8c4fb2b315a388afa0d83083486c9cf7",
     },
     "machine_position": {
         "setup": "552421501f7ce69405672bca6cc217bf17502a949978127312952ccf00b69fe9",
         "centroid_lathe_post.machine": "23d9d70bb2eda84ec37e54afb60ed36b718f936371d3fd2d4d08c5a738e18d6f",
-        "centroid_lathe_post.nc": "c39f74545b6bf26cb3eac2ab84565d979906a39c8179962ddf0e8d13fd55ec23",
+        "centroid_lathe_post.nc": "420e57b5ebffe252adbb7931003ae378885d635ed33fe1466193e631e75b734c",
         "fanuc_lathe_post.machine": "c0c1d9c082e665dd54b00b2c15f3efee3009727d51b7be998a79266806ee4b65",
-        "fanuc_lathe_post.nc": "22d4ced8352ad5f339a1f04510bf06cf92777f9e94da4f812bf5f33bd6077c75",
+        "fanuc_lathe_post.nc": "3e222a911a62413183095e6b72601b1476ebfa281fc3e019b0e4a9c3321f4377",
     },
 }
 
@@ -980,9 +980,9 @@ BEFORE_421 = {
 BOUNDED_NO_TRAVEL_7C7FFBC = {
     "setup": "3955e793414156da957c229b468d7636b6ed4f1b03bfe738887b634ff3c7a5a7",
     "centroid_lathe_post.machine": "3e96541fd9ca511978b7b6a70354cc629408290f6beb8ed5c9e0bcfc38bed172",
-    "centroid_lathe_post.nc": "7beb98fb3f3ef064539b6ac71eaf899b5f1f3c973116c65988710c6fd9800560",
+    "centroid_lathe_post.nc": "1484e9788fabfceb1ee091e4a2baf9ea88443dc28ce2cfa0b217102414ac2ac3",
     "fanuc_lathe_post.machine": "1e0e1002d74f44870b6a0ec53ebb20ef6ff2cd3f555ad6ad0fe880ae7e93f2a9",
-    "fanuc_lathe_post.nc": "f119fda61e796a4613b5c968f377f6f7a2ed740cf8b187e08267e1a6f0ff5974",
+    "fanuc_lathe_post.nc": "1b0c896480770ef2a017dc2b9d233b2485616ba0bb07cffcd663bfeb532a5e3a",
 }
 
 

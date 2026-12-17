@@ -1518,12 +1518,15 @@ fn a_profile_the_insert_follows_wholly_is_planned_as_before() {
     }
 }
 
-/// The fingerprints of the plans above, from before #458.
+/// The fingerprints of the plans above, from before #458. The two roughed
+/// from a bar are as #50 left them: each roughing pass's feed starts a
+/// clearance in front of the faced end (one rapid more a pass; before, (38,
+/// 8449726938701209623) and (38, 11280587137284529687)), every cut the same.
 const AS_BEFORE: [(&str, (usize, u64)); 4] = [
     ("barrel sclcr", (98, 5128824428424117692)),
     ("barrel sdjcr", (98, 5128824428424117692)),
-    ("long cnmg", (38, 8449726938701209623)),
-    ("a side to the collar", (38, 11280587137284529687)),
+    ("long cnmg", (42, 2573799176759930059)),
+    ("a side to the collar", (42, 6551091590041382867)),
 ];
 
 /// The barrel's stock left over the part's offset by the allowance, at
@@ -1668,8 +1671,10 @@ fn a_dip_a_pass_cannot_come_down_behind_is_planned_as_before() {
     assert_eq!(got.1, vec![[-28., -25.]]);
 }
 
-/// The plan above's fingerprint, from before #463.
-const GROOVED_COLLAR_BEFORE: (usize, u64) = (28, 16027074422406403039);
+/// The plan above's fingerprint, from before #463, with #50's rapid to a
+/// clearance in front of the stock in hand on each of its passes (before,
+/// (28, 16027074422406403039)).
+const GROOVED_COLLAR_BEFORE: (usize, u64) = (32, 15735814762428867675);
 
 /// #466's shaft: r 17 from the front to a collar with 45 degree sides up
 /// to r 20 (z -33 to -36) and back down to r 17 at z -39, there a step
@@ -1810,8 +1815,10 @@ fn a_shoulder_behind_a_collar_is_roughed_as_before_where_the_bridge_is_refused()
 }
 
 /// The plan above's fingerprint: 820b813's (before #463: 44 moves,
-/// 11590133541700855555) less the two passes in air.
-const COLLAR_SHOULDER_PLAN: (usize, u64) = (36, 6432016612452224865);
+/// 11590133541700855555) less the two passes in air, with #50's rapid to a
+/// clearance in front of the stock in hand on each of its passes (before,
+/// (36, 6432016612452224865)).
+const COLLAR_SHOULDER_PLAN: (usize, u64) = (42, 649036869835706391);
 
 #[test]
 fn a_shoulder_behind_a_ball_collar_and_a_back_taper_is_roughed_at_least_as_before() {

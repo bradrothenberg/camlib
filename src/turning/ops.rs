@@ -3904,6 +3904,21 @@ fn standing(stock: &TurnStock, [z0, z1]: [f64; 2], inside: bool) -> Option<f64> 
     found.is_finite().then_some(found)
 }
 
+/// The stock in hand along an axial pass (#50): the frontmost z, between
+/// `z0` and `z1`, at which material may still stand above `radius`. None
+/// where none may: the pass meets nothing there.
+fn standing_ahead(stock: &TurnStock, [z0, z1]: [f64; 2], radius: f64) -> Option<f64> {
+    let face = (0..stock.cells().len())
+        .filter(|&i| {
+            let [a, b] = stock.bin(i);
+            let c = stock.cells()[i];
+            b > z0 && a < z1 && c.outer.upper_mm > c.inner.lower_mm && c.outer.upper_mm > radius
+        })
+        .map(|i| stock.bin(i)[1].min(z1))
+        .fold(f64::NEG_INFINITY, f64::max);
+    face.is_finite().then_some(face)
+}
+
 /// The stock in hand (#468): the frontmost z at which material may still
 /// stand between radii `r0` and `r1`. None where none may.
 fn standing_face(stock: &TurnStock, [r0, r1]: [f64; 2]) -> Option<f64> {
@@ -5018,6 +5033,22 @@ impl<'a> TurnSession<'a> {
                                 )?;
                             }
                             return Err(error);
+                        }
+                        // The feed starts at the stock in hand along the pass
+                        // too (#50): where material stands above the pass
+                        // only further back (a stepped, cast or forged
+                        // blank, or a front an earlier operation turned
+                        // down), the tool goes at rapid, at the pass's
+                        // level, to a clearance in front of it. Only where
+                        // every check passes that rapid; else the pass is
+                        // fed from where the passes start, as before.
+                        if let Some(face) =
+                            standing_ahead(&planner.stock, [stop, begin], v_pass - rn)
+                        {
+                            let start = face + job.clearance_mm + rn;
+                            if start < begin - 1e-6 && start > stop + tol {
+                                rapid_if_clear(planner, &geom, &id, [start, v_pass], report)?;
+                            }
                         }
                         planner.emit(&geom, &id, [stop, v_pass], MoveKind::Cut, feed, report)?;
                         for &to in &behind.moves {

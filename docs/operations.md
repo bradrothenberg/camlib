@@ -4239,7 +4239,14 @@ roughing setup its allowance.
   The passes start from the stock in hand over the stretch, not from the
   bar it was cut from, and a pass that would leave the stock as it is (one
   stopped in front of the faced end, or over what an earlier operation
-  turned down) is not made (#468). Behind a rise no pass gets over, the
+  turned down) is not made (#468). Along a pass too (#50): where material
+  stands above a pass only further back, as on a stepped, cast or forged
+  blank (`TurnStockSpec(sections=...)`) or behind a front an earlier
+  operation turned down, the tool goes at rapid, at the pass's level, to
+  a clearance in front of that material and feeds from there, where every
+  check passes that rapid (else it feeds from where the passes start). So
+  a near-net blank is roughed without feeding through air: measured on the
+  stepped shaft from a blank 2 mm over size (`lathe-shaft-near-net`). Behind a rise no pass gets over, the
   report lists the stretches where the profile lies below the rise's top,
   each from the profile's corner where it falls to the one where it is
   back; a diameter running on at the top's own level is turned by the
