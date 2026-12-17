@@ -1406,6 +1406,53 @@ class TurnDrill:
 
 
 @dataclass(frozen=True)
+class BarDepthOfCut:
+    """A boring bar's depth-of-cut model (#56): how deep a cut the bar takes at its overhang, as the bar's maker
+    (or the shop's own record) gives it. ``limits`` is ((overhang_ratio, depth_of_cut_mm), ...): up to each
+    overhang, in bar diameters, the deepest cut; ratios rising, depths falling. A bar hanging out further than
+    the last ratio has no depth declared and is refused. Nothing is assumed: a long bar chatters at a depth a
+    short one takes, and only the bar's own data says where.
+
+    ``TurnBoreRough.for_bar`` reads the overhang from the tool: the round ``Bar`` of its holder, its length
+    (``z_mm``) over its diameter."""
+
+    limits: tuple
+
+    def __post_init__(self):
+        try:
+            limits = tuple((float(ratio), float(depth)) for ratio, depth in self.limits)
+        except (TypeError, ValueError):
+            raise ValueError("BarDepthOfCut limits must be ((overhang_ratio, depth_of_cut_mm), ...)") from None
+        if not limits or any(not (math.isfinite(r) and math.isfinite(d) and r > 0 and d > 0) for r, d in limits):
+            raise ValueError("BarDepthOfCut needs at least one (overhang_ratio, depth_of_cut_mm), both positive")
+        if any(b[0] <= a[0] or b[1] > a[1] for a, b in zip(limits, limits[1:])):
+            raise ValueError("BarDepthOfCut limits must have rising overhang ratios and depths that do not rise")
+        object.__setattr__(self, "limits", limits)
+
+    def overhang_ratio(self, tool):
+        """The bar's length over its diameter, from the tool's round ``Bar``."""
+        bar = getattr(getattr(tool, "holder", None), "bar", None)
+        if bar is None:
+            raise TypeError(
+                f"a bar's depth of cut needs the boring tool itself, with a round Bar in its holder, not {tool!r}"
+            )
+        low, high = bar.z_mm
+        return abs(high - low) / bar.diameter_mm
+
+    def depth_of_cut_mm(self, tool):
+        """The deepest cut for ``tool`` at its overhang."""
+        ratio = self.overhang_ratio(tool)
+        for limit, depth in self.limits:
+            if ratio <= limit + 1e-9:
+                return depth
+        raise ValueError(
+            f"tool {tool.id!r}: the bar hangs out {ratio:.2f} diameters, past the {self.limits[-1][0]:g} the bar's "
+            "depth-of-cut model goes to: no depth of cut is declared for it. Use a shorter or thicker bar, or "
+            "the model of a bar made for that overhang"
+        )
+
+
+@dataclass(frozen=True)
 class TurnBoreRough:
     """Inside roughing with a boring tool (``side="inner"``): axial passes
     opening the existing hole by at most ``depth_of_cut_mm``, with a pass at
@@ -1423,6 +1470,22 @@ class TurnBoreRough:
     rpm: float = field(kw_only=True)
     surface_speed_m_min: float | None = None
     retract_mm: float = 0.5
+
+    @classmethod
+    def for_bar(cls, id, tool, z_end_mm, model, *, depth_of_cut_mm=None, **options):
+        """This operation with its depth of cut held to the bar's model (#56): ``tool`` is the boring tool
+        itself and ``model`` its ``BarDepthOfCut``. With no ``depth_of_cut_mm`` it cuts as deep as the model
+        allows at the bar's overhang; a depth given is kept, and refused where it is deeper than that."""
+        allowed = model.depth_of_cut_mm(tool)
+        if depth_of_cut_mm is None:
+            depth_of_cut_mm = allowed
+        elif depth_of_cut_mm > allowed + 1e-12:
+            raise ValueError(
+                f"{id}: depth_of_cut_mm {depth_of_cut_mm:g} is deeper than the {allowed:g} mm the bar's model allows "
+                f"at its overhang of {model.overhang_ratio(tool):.2f} diameters (tool {tool.id!r}): cut that deep "
+                "at most, or use a shorter or thicker bar"
+            )
+        return cls(id, tool.id, z_end_mm, depth_of_cut_mm, **options)
 
     def to_dict(self):
         return _op("bore_rough", self.__dict__)

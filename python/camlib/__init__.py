@@ -206,6 +206,7 @@ _EXPORTS = {
             "TurnDrill",
             "DrillInsert",
             "TurnBoreRough",
+            "BarDepthOfCut",
             "TurnBoreFinish",
             "FaceGroove",
             "FaceGrooveInsert",

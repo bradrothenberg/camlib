@@ -4249,6 +4249,18 @@ roughing setup its allowance.
   depth and diameter against the drill installed in the job. This geometry
   applies to a single cone, including a spot drill. A pilot plus countersink
   requires a tool model that represents both cutting surfaces.
+- **A boring bar's depth of cut** (#56): `BarDepthOfCut(((overhang_ratio,
+  depth_of_cut_mm), ...))` is the bar's own model, as its maker or the shop's
+  record gives it: up to each overhang, in bar diameters, the deepest cut it
+  takes (ratios rising, depths not). `TurnBoreRough.for_bar(id, tool,
+  z_end_mm, model, ...)` makes the roughing with its depth of cut held to
+  it: `tool` is the boring tool itself, and its overhang is its round
+  `TurningBar`'s length (`z_mm`) over its diameter. With no `depth_of_cut_mm`
+  it cuts as deep as the model allows there; a depth given is kept, and
+  refused with both numbers where it is deeper. A bar hanging out past the
+  model's last overhang has no depth declared and is refused. camlib assumes
+  no bar data: a long bar chatters at a depth a short one takes, and only
+  the bar's own table says where.
 - `TurnBoreRough(z_end_mm, depth_of_cut_mm=1.5, allowance_mm=0.2,
   retract_mm=0.5)`: inside roughing with a boring tool: axial passes opening
   the hole already there (stock bore or drilled) by at most the depth of
