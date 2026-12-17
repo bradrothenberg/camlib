@@ -88,7 +88,216 @@ def _curve_bounds(adaptor, dimension):
         spline = adaptor.BSpline()
         c1 = all(spline.Multiplicity(i) <= spline.Degree() - 1 for i in range(2, spline.NbKnots()))
         return max(b[0] for b in bounds), max(b[1] for b in bounds) if c1 else None
+    from OCP.GeomAbs import GeomAbs_OffsetCurve
+
+    if kind == GeomAbs_OffsetCurve:
+        return _offset_curve_bounds(adaptor, dimension)
     raise ValueError(f'no derivative bound for CAD trimming/basis curve {kind}')
+
+
+# How often a Bezier span of an offset curve's basis is halved to bound its
+# speed away from zero before the offset is refused: each halving halves the
+# turn of the span's tangent, which is what keeps the hull of its hodograph
+# off the origin.
+_OFFSET_HALVINGS = 12
+
+
+def _bernstein_product(a, b):
+    """Control values of the product of two Bezier polynomials (scalars `a`
+    times vectors `b`): c_k = sum over i + j = k of C(p,i) C(q,j) / C(p+q,k)
+    a_i b_j (Farin, section 6.10)."""
+    p, q = len(a) - 1, len(b) - 1
+    out = []
+    for k in range(p + q + 1):
+        total = [0.0] * len(b[0])
+        for i in range(max(0, k - q), min(p, k) + 1):
+            scale = math.comb(p, i) * math.comb(q, k - i) / math.comb(p + q, k) * a[i]
+            for axis, value in enumerate(b[k - i]):
+                total[axis] += scale * value
+        out.append(tuple(total))
+    return out
+
+
+def _halves(poles):
+    """A Bezier control polygon (any tuples: homogeneous for a rational
+    curve) split at its middle by de Casteljau."""
+    left, right, row = [poles[0]], [poles[-1]], list(poles)
+    while len(row) > 1:
+        row = [tuple((x + y) / 2 for x, y in zip(a, b)) for a, b in zip(row, row[1:])]
+        left.append(row[0])
+        right.append(row[-1])
+    return left, right[::-1]
+
+
+def _bezier_offset_terms(homogeneous, span, halvings=_OFFSET_HALVINGS):
+    """For one rational Bezier span (poles as (w x, w y[, w z], w), `span` its
+    parameter length): the greatest first, second and third derivative and
+    the least speed over it, as (a1, a2, a3, least) per piece, from the
+    control nets (the hull property again). The speed's bound is the hull of
+    w N' - w' N, the numerator of the derivative, measured along its mean
+    direction; a span whose hull holds the origin is halved and each half
+    bounded on its own. None where `halvings` do not bound the speed away
+    from zero: the curve stops (or all but stops) there."""
+    weights = [h[-1] for h in homogeneous]
+    if min(weights) <= 0 or not math.isfinite(span) or span <= 0:
+        raise ValueError('invalid bounded Bezier curve')
+    anchor = tuple(c / homogeneous[0][-1] for c in homogeneous[0][:-1])
+    # The numerator about the first pole: derivatives do not move with it.
+    numerator = [tuple(c - w * a for c, a in zip(h[:-1], anchor)) for h, w in zip(homogeneous, weights)]
+    radius = max(_norm(tuple(c / w for c in n)) for n, w in zip(numerator, weights))
+
+    def derivative(poles):
+        degree = len(poles) - 1
+        return [tuple(degree * (b - a) / span for a, b in zip(p, q)) for p, q in zip(poles, poles[1:])]
+
+    zero = (0.0,) * len(anchor)
+    n1 = derivative(numerator) or [zero]
+    n2 = derivative(n1) or [zero]
+    n3 = derivative(n2) or [zero]
+    w0 = [(w,) for w in weights]
+    w1 = derivative(w0) or [(0.0,)]
+    w2 = derivative(w1) or [(0.0,)]
+    w3 = derivative(w2) or [(0.0,)]
+    low = min(weights)
+
+    def top(poles):
+        return max(map(_norm, poles), default=0.0)
+
+    # C = N / w: C' = (N' - w' C) / w, C'' = (N'' - w'' C - 2 w' C') / w,
+    # C''' = (N''' - w''' C - 3 w'' C' - 3 w' C'') / w, with |C| <= radius.
+    a1 = (top(n1) + top(w1) * radius) / low
+    a2 = (top(n2) + top(w2) * radius + 2 * top(w1) * a1) / low
+    a3 = (top(n3) + top(w3) * radius + 3 * top(w2) * a1 + 3 * top(w1) * a2) / low
+    # C' = (w N' - w' N) / w^2: the numerator is a Bezier polynomial.
+    first = _bernstein_product(weights, n1)
+    second = _bernstein_product([v[0] for v in w1], numerator)
+    if len(first) != len(second):
+        raise ValueError('invalid bounded Bezier curve')
+    hull = [tuple(a - b for a, b in zip(p, q)) for p, q in zip(first, second)]
+    mean = tuple(sum(h[axis] for h in hull) / len(hull) for axis in range(len(anchor)))
+    size = _norm(mean)
+    least = min(sum(m * c for m, c in zip(mean, h)) for h in hull) / size if size > 0 else 0.0
+    least /= max(weights) ** 2
+    if least > 1e-9 * a1 and least > 0:
+        return [(a1, a2, a3, least)]
+    if halvings == 0 or len(homogeneous) < 2:
+        return None
+    pieces = []
+    for half in _halves(homogeneous):
+        terms = _bezier_offset_terms(half, span / 2, halvings - 1)
+        if terms is None:
+            return None
+        pieces.extend(terms)
+    return pieces
+
+
+def _offset_curve_bounds(adaptor, dimension, span=None):
+    """Derivative bounds of an offset curve O = C + d N, with N the unit
+    normal of its basis curve C in its plane, on C's own parameter: over
+    the adaptor's whole range, or over `span` = (t0, t1) of it.
+
+    With s = |C'| >= least > 0 and the unit tangent T = C' / s:
+    T' is the part of C'' across T over s, so |N'| = |T'| <= a2 / least, and
+    |N''| = |T''| <= a3 / least + 3 a2^2 / least^2 (differentiating once
+    more: the projector's derivative is at most 2 |T'|, and |s'| <= a2).
+    So |O'| <= a1 + |d| a2 / least and
+    |O''| <= a2 + |d| (a3 / least + 3 a2^2 / least^2).
+
+    The bounds exist wherever the basis curve's speed is bounded away from
+    zero, whatever the offset (an offset past the basis curve's radius of
+    curvature only makes O' vanish, which an upper bound allows). The second
+    holds only where C is C2: at a knot where it is not, O' jumps and None
+    is returned for it (as for a B-spline at a C0 knot); a basis curve that
+    is only C0 has no offset curve there and is refused."""
+    from OCP.GeomAbs import GeomAbs_Line, GeomAbs_Circle, GeomAbs_Ellipse, GeomAbs_BezierCurve, GeomAbs_BSplineCurve
+
+    # The curve itself: an edge's adaptor holds it (trimmed, perhaps) one or
+    # two `Curve()` calls down.
+    offset = adaptor
+    for _ in range(4):
+        if hasattr(offset, 'Offset') and hasattr(offset, 'BasisCurve'):
+            break
+        offset = offset.BasisCurve() if type(offset).__name__.endswith('TrimmedCurve') else offset.Curve()
+    else:
+        raise ValueError('no derivative bound for a CAD offset curve whose basis curve cannot be read')
+    distance = abs(offset.Offset())
+    basis = offset.BasisCurve()
+    while type(basis).__name__.endswith('TrimmedCurve'):
+        basis = basis.BasisCurve()
+    if dimension == 2:
+        from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve as Adaptor
+    else:
+        from OCP.GeomAdaptor import GeomAdaptor_Curve as Adaptor
+    first, last = span or (adaptor.FirstParameter(), adaptor.LastParameter())
+    inner = Adaptor(basis, first, last)
+    kind = inner.GetType()
+    if kind == GeomAbs_Line:
+        return 1.0, 0.0
+    if kind == GeomAbs_Circle:
+        # A circle about the same center, its radius at most this.
+        r = inner.Circle().Radius() + distance
+        return r, r
+    if kind == GeomAbs_Ellipse:
+        # (a cos t, b sin t): every derivative at most a, the speed at least b.
+        ellipse = inner.Ellipse()
+        pieces, c2 = [(ellipse.MajorRadius(),) * 3 + (ellipse.MinorRadius(),)], True
+    elif kind in (GeomAbs_BezierCurve, GeomAbs_BSplineCurve):
+        if dimension == 3:
+            # Its normal is T x V over |T x V| (Geom_OffsetCurve): the bounds
+            # above are for a curve across V, where |T x V| = 1.
+            direction = offset.Direction()
+
+            def across(vector):
+                return abs(vector.X() * direction.X() + vector.Y() * direction.Y() + vector.Z() * direction.Z())
+
+        if kind == GeomAbs_BezierCurve:
+            spans, c2 = [(inner.Bezier(), 1.0)], True
+        else:
+            if dimension == 2:
+                from OCP.Geom2dConvert import Geom2dConvert_BSplineCurveToBezierCurve as Converter
+            else:
+                from OCP.GeomConvert import GeomConvert_BSplineCurveToBezierCurve as Converter
+            spline = inner.BSpline()
+            converter = Converter(spline, inner.FirstParameter(), inner.LastParameter(), 1e-12)
+            count = converter.NbArcs()
+            if count < 1:
+                raise ValueError('CAD curve has no Bezier spans')
+            knots = _real_array(1, count + 1)
+            converter.Knots(knots)
+            spans = [(converter.Arc(i), knots.Value(i + 1) - knots.Value(i)) for i in range(1, count + 1)]
+            inside = range(2, spline.NbKnots())
+            if any(spline.Multiplicity(i) > spline.Degree() - 1 for i in inside):
+                raise ValueError(
+                    'no derivative bound for the offset of a CAD curve with a corner (a B-spline that is only C0 at '
+                    'a knot has no normal there to offset along)'
+                )
+            c2 = all(spline.Multiplicity(i) <= spline.Degree() - 2 for i in inside)
+        pieces = []
+        for bezier, span in spans:
+            poles = [bezier.Pole(i) for i in range(1, bezier.NbPoles() + 1)]
+            if dimension == 3:
+                scale = max((p.Distance(poles[0]) for p in poles), default=0.0)
+                if any(across(poles[0].XYZ().Subtracted(p.XYZ())) > 1e-9 * max(1.0, scale) for p in poles):
+                    raise ValueError(
+                        'no derivative bound for the offset of a CAD curve that leaves the plane across its offset '
+                        'direction (a 3D offset curve off its plane)'
+                    )
+            homogeneous = [
+                tuple(c * bezier.Weight(i + 1) for c in p.Coord()) + (bezier.Weight(i + 1),)
+                for i, p in enumerate(poles)
+            ]
+            terms = _bezier_offset_terms(homogeneous, span)
+            if terms is None:
+                raise ValueError(
+                    'no derivative bound for the offset of a CAD curve whose speed is not bounded away from zero '
+                    '(the basis curve stops or has a cusp: its normal has no bounded derivative there)'
+                )
+            pieces.extend(terms)
+    else:
+        raise ValueError(f'no derivative bound for the offset of CAD trimming/basis curve {kind}')
+    speed = max(a1 + distance * a2 / least for a1, a2, _, least in pieces)
+    accel = max(a2 + distance * (a3 / least + 3 * a2 * a2 / (least * least)) for a1, a2, a3, least in pieces)
+    return speed, accel if c2 else None
 
 
 def _real_array(low, high):
@@ -390,8 +599,13 @@ def _trim_reach(curve):
     span is connected and joins the two ends, so every normal of the chord
     between the ends' feet meets it.
 
+    An offset curve is bounded by its second derivative over just that span
+    (`_offset_curve_bounds` of the span: its basis curve's Bezier arcs there),
+    for the same reason: its bound over the whole curve is its tightest
+    bend's, and held every chord of the trim to that.
+
     Lines, circles and ellipses keep their closed-form sag."""
-    from OCP.GeomAbs import GeomAbs_BSplineCurve, GeomAbs_BezierCurve
+    from OCP.GeomAbs import GeomAbs_BSplineCurve, GeomAbs_BezierCurve, GeomAbs_OffsetCurve
 
     speed, accel = _curve_bounds(curve, 2)
     kind = curve.GetType()
@@ -432,7 +646,13 @@ def _trim_reach(curve):
                 found = None
             if found:
                 return gap + max(_segment_distance((u + shift[0], v + shift[1]), a, b) for u, v in found)
-        return gap + (speed * (t1 - t0) / 2 if accel is None else accel * (t1 - t0) ** 2 / 8)
+        local_speed, local_accel = speed, accel
+        if kind == GeomAbs_OffsetCurve:
+            try:
+                local_speed, local_accel = _offset_curve_bounds(curve, 2, (t0, t1))
+            except Exception:  # a span below the kernel's parametric resolution: the whole curve's bounds hold
+                pass
+        return gap + (local_speed * (t1 - t0) / 2 if local_accel is None else local_accel * (t1 - t0) ** 2 / 8)
 
     return reach
 

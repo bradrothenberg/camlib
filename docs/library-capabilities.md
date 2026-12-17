@@ -135,8 +135,23 @@ in question (Filip, Magedson and Markot, "Surface algorithms using bounds on
 derivatives", CAGD 3, 1986; the engine's `surface::spline_bounds`), and each
 trim chord is bounded by the control polygon of the trimming curve's own
 span. The mesh has about twice the facets of the kernel's own (unproven)
-triangulation at the same deflection. What the adapter does with a spline
-solid, and reports in the mesh's `source`:
+triangulation at the same deflection.
+
+Offset curves are exported too (#666): the edges `offset2D` leaves on a
+spline wire, as trimming curves and as the basis curves of extruded walls.
+An offset curve is its basis curve moved along its unit normal, so its
+derivatives are bounded from the basis curve's first three and its least
+speed, each from the control nets of its Bezier spans (the speed from the
+hull of its derivative's numerator, the span halved where that hull holds
+the origin); a trim chord is bounded over its own span, as a spline's is.
+The basis curve may be a line, a circle, an ellipse, or a B-spline or Bezier
+curve, polynomial or rational. Refused by name: a basis curve that stops or
+has a cusp (no bounded normal there), and a 3D offset of a curve that leaves
+the plane across its offset direction. The bound is within a few times the
+real derivative, so such a solid takes more facets than the same shape drawn
+without an offset (about 13 times on a 30 x 20 mm spline pocket offset 2 mm).
+
+What the adapter does with a spline solid, and reports in the mesh's `source`:
 
 - A face that is only C0 along a knot line (a crease, or a quadric the CAD
   system wrote as a NURBS with full-multiplicity knots), or the extrusion of
