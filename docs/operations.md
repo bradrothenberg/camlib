@@ -2769,8 +2769,9 @@ R the passes were R / (R + r) of the stepover apart on the part (measured
 asked for), and in a hollow of radius R they were R / (R - r) of it apart
 (0.667 mm for 0.5 in a 12 mm hollow), so the scallop there was higher than
 the stepover's. Measured now on both, from the cut: the median distance
-between neighbouring turns is the stepover to within 0.001 mm, and none is
-more than 1.2% over.
+between neighbouring turns is the stepover to within 0.001 mm; in the hollow
+99% of the cut is within 2.5% of it, and the widest is 6% over, in the half
+millimetre below the hollow's rim, where the ball rolls over the edge.
 
 Direction: the passes work inward, so the side of each pass further from the
 boundary is the surface still to cut. `cutting_sense` is `"climb"` (the
