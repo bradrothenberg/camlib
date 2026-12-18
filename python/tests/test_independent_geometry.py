@@ -233,6 +233,65 @@ class OutlineTest(unittest.TestCase):
             self.assertLess(float(off.max()), 0.007)
 
 
+class DrillingTest(unittest.TestCase):
+    """Three holes with a 5 mm drill (118 degree point) in a 10 mm block."""
+
+    HOLES = ((8.0, 8.0), (20.0, 8.0), (14.0, 12.0))
+    TOP = 10.0
+
+    def drill(self, depth, **options):
+        from test_tapping import tools
+
+        drill, _ = tools()
+        op = camlib.Drilling(
+            "holes", drill, self.HOLES, depth, 14, feed_mm_min=150, retract_feed_mm_min=600, spindle_rpm=6000,
+            tool_number=1, length_register=1, coolant="flood", **options,
+        )  # fmt: skip
+        stock = StockSpec((0, 0, 0), (28, 20, self.TOP), 0.25)
+        return run(stock, (drill,), op, (0, 0, 14))
+
+    def bottoms(self, moves):
+        """Per hole, the heights the tip stops going down at, in the order cut; and that the drill is only ever
+        below the stock's top on a hole's own axis, moving straight up or down."""
+        down = {centre: [] for centre in self.HOLES}
+        for move in moves:
+            a, b = move["curve"]["start"], move["curve"]["end"]
+            if min(a[2], b[2]) >= self.TOP:
+                continue
+            self.assertEqual(move["curve"]["kind"], "line")
+            self.assertEqual((a[0], a[1]), (b[0], b[1]), move)
+            self.assertIn((a[0], a[1]), down, move)
+            if b[2] < a[2] and move["kind"] != "rapid":
+                down[(a[0], a[1])].append(b[2])
+        return down
+
+    def test_every_hole_is_drilled_on_its_axis_to_its_depth(self):
+        down = self.bottoms(self.drill(4.0))
+        for centre, stops in down.items():
+            self.assertEqual(stops, [4.0], centre)
+
+    def test_pecks_go_no_deeper_than_the_peck_each_time(self):
+        down = self.bottoms(self.drill(1.0, peck_mm=2.0))
+        for centre, stops in down.items():
+            self.assertEqual(stops[-1], 1.0, centre)
+            # Each new depth is at most a peck below the last (a move down that stops above the last depth is
+            # the way back into the hole).
+            last, pecks = self.TOP, 0
+            for z in stops:
+                if z < last:
+                    self.assertLessEqual(last - z, 2.0 + 1e-9)
+                    last, pecks = z, pecks + 1
+            self.assertEqual(pecks, 5)
+
+    def test_full_diameter_depth_puts_the_point_below_it(self):
+        # The drill is at full diameter 2.5 / tan(59 degrees) = 1.502 mm above its tip.
+        down = self.bottoms(self.drill(4.0, depth_reference="full_diameter"))
+        tip = 4.0 - 2.5 / math.tan(math.radians(59))
+        for centre, stops in down.items():
+            self.assertEqual(len(stops), 1, centre)
+            self.assertAlmostEqual(stops[0], tip, places=6)
+
+
 class TurningTest(unittest.TestCase):
     """The stepped shaft of test_turning (radius 10 to Z -20, radius 15 to Z -40), faced, roughed and finished with
     a nose of radius 0.8 mm. The programmed point is the nose's imaginary tip: the nose circle's centre is the nose
