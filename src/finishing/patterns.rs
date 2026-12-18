@@ -100,9 +100,13 @@ pub enum FinishPattern {
         /// Detection grid spacing. Default: a quarter of the tool radius.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sample_mm: Option<f64>,
-        /// Spacing of the two optional stock-guided flanking passes.
+        /// Spacing of the optional stock-guided flanking passes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rest_stepover_mm: Option<f64>,
+        /// Flanking passes on each side of a crease, `rest_stepover_mm`
+        /// apart (1 when not given).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_passes: Option<u32>,
     },
 }
 /// Where geodesic passes start: the distance along the surface is measured

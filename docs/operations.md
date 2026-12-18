@@ -3017,13 +3017,44 @@ rolls, are not creases. Creases are located by bisection to `path_error_mm`,
 linked into polylines, and cut like `Project` paths (every chord lifted and
 checked). Creases shorter than the tool radius are skipped.
 
-With `rest_threshold_mm`, an optional `rest_stepover_mm` adds a guide on
-either side of each crease. The spacing must be positive and at most the
-ball radius. Only spans that reach committed remaining stock pass the
-existing rest filter, and every flank follows the same entry, surface and
-clearance checks as the centre pass. This can remove material across a
-wider fillet after a larger ball. The material checker still determines
-remaining stock.
+The grid only finds the creases; it does not place them (#45). Each chord
+between two crossings of the grid is refined: the crease is located again on
+the line across the chord's middle, and where it lies more than
+`path_error_mm` off the chord the point is added and both halves are refined
+in turn. A crease is then within `path_error_mm` of where the ball touches
+both faces whatever `sample_mm` is (measured on a crease of radius 17 mm:
+0.023 mm inside it at `sample_mm=1.5` before, the ball 0.03 mm up the face;
+within 0.007 mm at the default 0.35, at 1.5 and at 3 mm now). Beside a wall the crease is held
+off the wall by twice `path_error_mm`. `sample_mm` still has to be fine
+enough to find a crease at all: one shorter than a cell between two samples
+that rest on the same face is not seen. The report gives
+`pencil_points_added` and `pencil_unrefined_chords` (chords on which no
+crease point was found in between, at a chain's end or where creases meet:
+those are as the grid left them).
+
+The chains are cut in the order that travels least: after the first, each
+time the one with an end nearest where the last stopped, an open chain from
+that end and a closed one from its nearest point.
+
+With `rest_threshold_mm`, an optional `rest_stepover_mm` adds guides on
+either side of each crease, `rest_passes` of them a side (1 when not given),
+`rest_stepover_mm` apart seen from above: the passes that clean the corner a
+larger ball left. The spacing must be positive and at most the ball radius.
+They are cut from the farthest in, one side and then the other, and the
+crease last, so the crease pass, where the ball bears on two faces at once,
+has the least left to cut. Only spans that reach committed remaining stock
+pass the existing rest filter, and every flank follows the same entry,
+surface and clearance checks as the centre pass. Inside a bend tighter than
+its offset a guide is cut short where it would fold back over the passes
+nearer the crease. Measured on the corner between a floor and a dome's foot
+that a 10 mm ball cannot reach, cut with a 6 mm ball at 0.5 mm: the crease
+pass alone leaves 0.13 mm on the floor and 0.11 mm on the dome; with
+`rest_passes=2`, 0.023 and 0.031 mm (of which 0.010 to 0.015 is the
+planning margin: the ball is planned larger by the mesh's error and the
+safety margin). The guides are moved seen from above, so a face the ball cannot
+rest on from above gets none: beside a vertical wall the passes clean the
+floor, and what the larger ball left on the wall is for `Waterline` with
+`rest_threshold_mm`. The material checker still determines remaining stock.
 
 ### Rest finishing
 

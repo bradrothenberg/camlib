@@ -748,6 +748,59 @@ def _pencil():
     )
 
 
+def _pencil_rest():
+    import camlib
+    import cadquery as cq
+    from camlib.tools import BallEndMill, HolderSection, ToolAssembly
+
+    # The corner a 5 mm ball leaves, cleaned by a 3 mm ball: two passes either side of the crease, cut from the
+    # farthest in, where stock is left (#45).
+    tools = tuple(
+        ToolAssembly(
+            f"ball{diameter}",
+            BallEndMill(f"be{diameter}", diameter=diameter, flute_length=20, overall_length=50),
+            30,
+            60,
+            (HolderSection(30, 60, 4, 4),),
+        )
+        for diameter in (5, 3)
+    )
+    surface = _mesh(_stepped)
+    large, rest = (
+        camlib.Pencil(
+            name,
+            tool,
+            surface,
+            0,
+            12,
+            **CUT,
+            tool_number=i,
+            length_register=i,
+            entry=camlib.RampEntry(angle_deg=10, min_length_mm=2),
+            **options,
+        )
+        for i, (name, tool, options) in enumerate(
+            (
+                ("large", tools[0], {}),
+                ("rest", tools[1], dict(rest_threshold_mm=0.01, rest_stepover_mm=0.4, rest_passes=2)),
+            ),
+            start=1,
+        )
+    )
+    blank = (
+        cq.Workplane("XY")
+        .box(24, 16, 4.2, centered=False)
+        .union(cq.Workplane("XY").box(8, 8, 3, centered=False).translate((8, 4, 4.2)))
+    )
+    return dict(
+        stock=camlib.StockSpec.from_mesh(stock_mesh(blank, "stepped-rest"), 0.1),
+        tools=tools,
+        operations=(large, rest),
+        revision="bench",
+        initial_position_mm=(0, 0, 12),
+    )
+
+
 def _roof():
     return _support("parallel").parallel_job()
 
@@ -1729,6 +1782,14 @@ WORKLOADS = (
         "Pencil the inside corner of a stepped part",
         {"pencil": ("Pencil", 45)},
         _pencil,
+        _stepped_target,
+    ),
+    Workload(
+        "pencil-rest",
+        "mill",
+        "Pencil the inside corner of a stepped part with a large ball, then the rest with a small one",
+        {"large": ("Pencil", 45), "rest": ("Pencil", 45)},
+        _pencil_rest,
         _stepped_target,
     ),
     Workload(

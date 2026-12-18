@@ -573,6 +573,9 @@ class Pencil:
     entry: object | None = None
     # Add one pass on either side, keeping only spans that reach committed rest stock.
     rest_stepover_mm: float | None = None
+    # Flanking passes on each side of a crease, rest_stepover_mm apart (None: 1), cut from the farthest in, the
+    # crease last (#45): cleans the corner a larger ball left.
+    rest_passes: int | None = None
 
     # Stretches where the cutter is proven above the original stock top cut nothing and are left out
     # (None or True, #613); False keeps every pass whole.
@@ -587,8 +590,8 @@ class Pencil:
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
-        result = _pattern_dict(self, "pencil", ("min_angle_deg", "sample_mm", "rest_stepover_mm"))
-        for name in ("sample_mm", "rest_stepover_mm"):
+        result = _pattern_dict(self, "pencil", ("min_angle_deg", "sample_mm", "rest_stepover_mm", "rest_passes"))
+        for name in ("sample_mm", "rest_stepover_mm", "rest_passes"):
             if result["pattern"][name] is None:
                 result["pattern"].pop(name)
         return result

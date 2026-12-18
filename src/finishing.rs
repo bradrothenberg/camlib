@@ -1075,6 +1075,13 @@ pub struct ParallelReport {
     pub morph_left_out_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub morph_left_out: Option<usize>,
+    /// Pencil (#45): crease points located between the sample grid's
+    /// crossings, and the chords on which none was found (chain ends,
+    /// junctions): those are placed as the sample grid left them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pencil_points_added: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pencil_unrefined_chords: Option<usize>,
     /// Radial with `max_stepover_mm` (#41): the shorter spokes added between
     /// those of the angular step, and the most the angle between two was
     /// halved. `row_pitch_mm` is then the bound itself.
@@ -1896,6 +1903,7 @@ impl ParallelPlan {
                 cancel,
             )?;
         }
+        let mut pencil_refined: Option<pencil::Refined> = None;
         if let FinishPattern::Geodesic { seed, tool_centre } = &op.pattern {
             // Geodesic plans inside its slope range (the drive surface is
             // the faces within it): its passes are not cut afterwards.
@@ -1920,6 +1928,7 @@ impl ParallelPlan {
             min_angle_deg,
             sample_mm,
             rest_stepover_mm,
+            rest_passes,
         } = op.pattern
         {
             // Default: a quarter radius, and fine enough that chords sag
@@ -1950,11 +1959,17 @@ impl ParallelPlan {
                             "rest_stepover_mm needs rest_threshold_mm and a positive spacing at most the tool radius {radius}"
                         ),
                     ),
+                    (
+                        rest_passes.is_none_or(|count| {
+                            (1..=64).contains(&count) && rest_stepover_mm.is_some()
+                        }),
+                        "rest_passes needs rest_stepover_mm and must be within 1..64".into(),
+                    ),
                 ],
             )?;
             let lo = [spec.min_mm[0] - radius, spec.min_mm[1] - radius];
             let hi = [spec.max_mm[0] + radius, spec.max_mm[1] + radius];
-            passes = pencil::creases(
+            let (found, refined) = pencil::creases(
                 &surface,
                 lo,
                 hi,
@@ -1964,31 +1979,52 @@ impl ParallelPlan {
                 op.path_error_mm,
                 &mut slope_work,
                 cancel,
-            )?
-            .into_iter()
-            // Shorter than the tool radius: a corner point, not a crease.
-            .filter(|c| {
-                c.windows(2)
-                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
-                    .sum::<f64>()
-                    >= radius
-            })
-            .collect();
+            )?;
+            pencil_refined = Some(refined);
+            passes = found
+                .into_iter()
+                // Shorter than the tool radius: a corner point, not a crease.
+                .filter(|c| {
+                    c.windows(2)
+                        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                        .sum::<f64>()
+                        >= radius
+                })
+                .collect();
+            // Cut in the order that travels least between chains.
+            passes = pencil::order(passes);
             if let Some(step) = rest_stepover_mm {
+                let count = rest_passes.unwrap_or(1);
                 let points: u128 = passes.iter().map(|crease| crease.len() as u128).sum();
-                crate::resources::check_memory(3 * points * 16, "pencil crease and flank guides")?;
-                let mut flanks = Vec::new();
-                for crease in &passes {
-                    if cancel.is_cancelled() {
-                        return Err("pencil flank planning cancelled".into());
-                    }
-                    for offset in [step, -step] {
-                        if let Some(guide) = pencil::flank(crease, offset) {
-                            flanks.push(guide);
+                crate::resources::check_memory(
+                    (1 + 2 * count as u128) * points * 16,
+                    "pencil crease and flank guides",
+                )?;
+                // Each crease after its flanks, and the flanks from the
+                // farthest in: the crease pass, where the ball bears on two
+                // faces at once, then has the least left to cut. Each side
+                // is cut to and fro along an open crease.
+                let mut ordered = Vec::new();
+                for crease in passes {
+                    let closed = crease.len() > 2 && crease.first() == crease.last();
+                    for side in [1., -1.] {
+                        let mut back = false;
+                        for k in (1..=count).rev() {
+                            let runs = pencil::flanks(&crease, side * k as f64 * step, cancel)?;
+                            if back && !closed {
+                                ordered.extend(runs.into_iter().rev().map(|mut run| {
+                                    run.reverse();
+                                    run
+                                }));
+                            } else {
+                                ordered.extend(runs);
+                            }
+                            back = !back;
                         }
                     }
+                    ordered.push(crease);
                 }
-                passes.extend(flanks);
+                passes = ordered;
             }
         }
         let rest = match op.rest_threshold_mm {
@@ -2214,6 +2250,8 @@ impl ParallelPlan {
             morph_levels: morphed.map(|m| m.levels),
             morph_left_out_mm: morphed.filter(|m| m.left_out > 0).map(|m| m.left_out_mm),
             morph_left_out: morphed.filter(|m| m.left_out > 0).map(|m| m.left_out),
+            pencil_points_added: pencil_refined.map(|r| r.added),
+            pencil_unrefined_chords: pencil_refined.map(|r| r.unrefined),
             radial_spokes_added: spokes.map(|s| s.added),
             radial_halvings: spokes.map(|s| s.halvings),
             scallop_height_mm: scallop.map(|(h, _)| h),

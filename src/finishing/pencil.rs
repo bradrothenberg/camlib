@@ -93,7 +93,250 @@ pub(super) fn flank(crease: &[[f64; 2]], offset: f64) -> Option<Vec<[f64; 2]>> {
     Some(guide)
 }
 
-/// Crease polylines (XY) over `lo..hi`, sampled `spacing` apart.
+/// The guides `offset` to one side of a crease (`flank`), without the parts
+/// that fold back: on the inside of a bend tighter than the offset, the
+/// points moved off the crease by the offset land nearer another part of
+/// the crease than the offset, and a pass through them would recut what the
+/// passes nearer the crease cut. A guide point is kept when no point of the
+/// crease is nearer it than `FOLDED` of the offset; what is left is one
+/// guide or several. (Not the whole offset: a guide point is moved along
+/// the normal of the chords either side of its crease point, which on a
+/// curved crease with points unevenly spaced is a few degrees off the
+/// crease's own, so points of a sound guide are a little nearer the crease
+/// than the offset. Held to one part in a thousand, a ring 0.5 mm inside a
+/// crease of radius 17 mm came out in 14 pieces.)
+const FOLDED: f64 = 0.9;
+
+pub(super) fn flanks(
+    crease: &[[f64; 2]],
+    offset: f64,
+    cancel: &impl CancelSignal,
+) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    let Some(guide) = flank(crease, offset) else {
+        return Ok(vec![]);
+    };
+    let reach = offset.abs();
+    // The crease's segments by the cells (one offset wide) they pass within
+    // an offset of.
+    let cell = |v: f64| (v / reach).floor() as i64;
+    let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (i, w) in crease.windows(2).enumerate() {
+        let x = (
+            cell(w[0][0].min(w[1][0]) - reach),
+            cell(w[0][0].max(w[1][0]) + reach),
+        );
+        let y = (
+            cell(w[0][1].min(w[1][1]) - reach),
+            cell(w[0][1].max(w[1][1]) + reach),
+        );
+        crate::resources::check_memory(
+            ((x.1 - x.0 + 1) as u128) * ((y.1 - y.0 + 1) as u128) * 8,
+            "pencil flank guides",
+        )?;
+        for ix in x.0..=x.1 {
+            for iy in y.0..=y.1 {
+                cells.entry((ix, iy)).or_default().push(i);
+            }
+        }
+    }
+    let clear = |p: [f64; 2]| {
+        cells.get(&(cell(p[0]), cell(p[1]))).is_none_or(|near| {
+            near.iter().all(|&i| {
+                let (a, b) = (crease[i], crease[i + 1]);
+                let (d, v) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+                let size = d[0] * d[0] + d[1] * d[1];
+                let t = if size > 0. {
+                    ((v[0] * d[0] + v[1] * d[1]) / size).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                (v[0] - t * d[0]).hypot(v[1] - t * d[1]) >= reach * FOLDED
+            })
+        })
+    };
+    let mut runs: Vec<Vec<[f64; 2]>> = vec![];
+    let mut run: Vec<[f64; 2]> = vec![];
+    for &point in &guide {
+        if cancel.is_cancelled() {
+            return Err("pencil flank planning cancelled".into());
+        }
+        if clear(point) {
+            run.push(point);
+        } else if run.len() >= 2 {
+            runs.push(std::mem::take(&mut run));
+        } else {
+            run.clear();
+        }
+    }
+    if run.len() >= 2 {
+        runs.push(run);
+    }
+    // A closed guide cut open elsewhere: its last run goes on into its
+    // first.
+    if runs.len() > 1
+        && guide.first() == guide.last()
+        && runs[0].first() == guide.first()
+        && runs[runs.len() - 1].last() == guide.last()
+    {
+        let mut joined = runs.pop().unwrap();
+        joined.extend_from_slice(&runs[0][1..]);
+        runs[0] = joined;
+    }
+    Ok(runs)
+}
+
+/// The chains in the order they are cut: the first as found, then each time
+/// the one with an end nearest where the last one stopped, an open chain
+/// from that end and a closed one from its point nearest there (#45, and
+/// #23's ordering). Detection finds the chains in the order of the sample
+/// grid, which sent the cutter back and forth across the part.
+pub(super) fn order(mut chains: Vec<Vec<[f64; 2]>>) -> Vec<Vec<[f64; 2]>> {
+    let mut ordered: Vec<Vec<[f64; 2]>> = Vec::with_capacity(chains.len());
+    if chains.is_empty() {
+        return ordered;
+    }
+    ordered.push(chains.remove(0));
+    let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    while !chains.is_empty() {
+        let at = *ordered.last().unwrap().last().unwrap();
+        // (distance, chain, point to start from)
+        let mut best = (f64::INFINITY, 0, 0);
+        for (i, chain) in chains.iter().enumerate() {
+            let closed = chain.len() > 2 && chain.first() == chain.last();
+            let ends = if closed {
+                (0..chain.len() - 1).collect::<Vec<_>>()
+            } else {
+                vec![0, chain.len() - 1]
+            };
+            for j in ends {
+                if d(chain[j], at) < best.0 {
+                    best = (d(chain[j], at), i, j);
+                }
+            }
+        }
+        let mut chain = chains.remove(best.1);
+        let closed = chain.len() > 2 && chain.first() == chain.last();
+        if closed {
+            chain.pop();
+            chain.rotate_left(best.2);
+            chain.push(chain[0]);
+        } else if best.2 != 0 {
+            chain.reverse();
+        }
+        ordered.push(chain);
+    }
+    ordered
+}
+
+/// A crease point on a probe segment: where it is, and beside a wall the
+/// direction (unit, XY) that takes it off the wall.
+#[derive(Clone, Copy)]
+struct Found {
+    at: [f64; 2],
+    push: Option<[f64; 2]>,
+}
+
+/// Crease polylines (XY).
+pub(crate) type Chains = Vec<Vec<[f64; 2]>>;
+
+/// What `creases` did to place its chains (#45).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Refined {
+    /// Crease points located between the sample grid's crossings.
+    pub added: usize,
+    /// Chords between two crease points on which no crease point was found
+    /// in between (a chain's end, a junction of creases, a crease that
+    /// turns more tightly than the sample grid resolves): they are as the
+    /// sample grid left them.
+    pub unrefined: usize,
+}
+
+/// Where a crease crosses the segment `a..b` (samples `sa`, `sb` at its
+/// ends), or None when the contact normals at its ends differ by less than
+/// `min_angle` or what lies between them is a convex edge or a smooth turn.
+#[allow(clippy::too_many_arguments)]
+fn crossing(
+    surface: &PreparedSurface,
+    a: [f64; 2],
+    b: [f64; 2],
+    sa: &Sample,
+    sb: &Sample,
+    radius: f64,
+    min_angle: f64,
+    locate: f64,
+    work: &mut SurfaceWork,
+    cancel: &impl CancelSignal,
+) -> Result<Option<Found>, String> {
+    if angle(sa.n, sb.n) < min_angle {
+        return Ok(None);
+    }
+    let (mut p, mut q) = (a, b);
+    let copy = |s: &Sample| Sample {
+        base: s.base,
+        h: s.h,
+        n: s.n,
+        p: s.p,
+    };
+    let (mut sp, mut sq) = (copy(sa), copy(sb));
+    while (q[0] - p[0]).hypot(q[1] - p[1]) > locate {
+        let x = [(p[0] + q[0]) / 2., (p[1] + q[1]) / 2.];
+        let s = sample(surface, x, radius, work, cancel)?;
+        if angle(s.n, sa.n) <= angle(s.n, sb.n) {
+            (p, sp) = (x, s);
+        } else {
+            (q, sq) = (x, s);
+        }
+    }
+    let rise = |from: &Sample, to: &Sample| {
+        (0..3)
+            .map(|k| (to.p[k] - from.p[k]) * from.n[k])
+            .sum::<f64>()
+    };
+    // The machining base is a limit, not part of the part.
+    if sp.base
+        || sq.base
+        || angle(sp.n, sq.n) < min_angle
+        || rise(&sp, &sq).max(rise(&sq, &sp)) <= locate
+    {
+        return Ok(None); // convex edge or smooth turn: no crease here
+    }
+    // Beside a wall the ball-center height jumps: the point is the one on
+    // the low side, to be pushed off the wall (along the high side's
+    // horizontal normal) so that chords between crease points stay clear of
+    // the corner.
+    if (sp.h - sq.h).abs() > 16. * locate {
+        let (low, high) = if sp.h < sq.h { (p, &sq) } else { (q, &sp) };
+        let len = high.n[0].hypot(high.n[1]);
+        return Ok(Some(Found {
+            at: low,
+            push: (len > 0.).then(|| [high.n[0] / len, high.n[1] / len]),
+        }));
+    }
+    Ok(Some(Found {
+        at: [(p[0] + q[0]) / 2., (p[1] + q[1]) / 2.],
+        push: None,
+    }))
+}
+
+/// Crease polylines (XY) over `lo..hi`.
+///
+/// The creases are found on a sample grid `spacing` apart: the crossings
+/// of its edges, linked cell by cell. That alone places a crease to the
+/// sagitta of a chord one cell long, which depends on how tightly the
+/// crease turns and on the grid (measured on a crease of radius 17 mm:
+/// 0.023 mm off at 1.5 mm cells, and the ball 0.03 mm up the face it should
+/// touch). So each chord is then refined (#45): the crease is located on
+/// the line across the chord's middle, a quarter of the chord's length
+/// either way, exactly as on a grid edge, and where it lies more than
+/// `locate` off the chord the point is added and both halves are refined in
+/// turn, down to chords four `locate` long. The chains are then within
+/// `locate` of the crease whatever the grid; the grid only has to be fine
+/// enough to find the crease at all (a crease shorter than a cell between
+/// two samples that rest on the same face is not seen).
+///
+/// Beside a wall a crease point is held off the wall by `locate` and the
+/// chords' sagitta: twice `locate` where the chords either side of it were
+/// refined, and the sample grid's sagitta bound where one was not.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn creases(
     surface: &PreparedSurface,
@@ -105,10 +348,11 @@ pub(crate) fn creases(
     locate: f64,
     work: &mut SurfaceWork,
     cancel: &impl CancelSignal,
-) -> Result<Vec<Vec<[f64; 2]>>, String> {
-    // Chords between crease points sag at most spacing^2 / (8 radius)
-    // toward a corner; the points are held off cliffs by that and `locate`.
-    let margin = locate + spacing * spacing / (8. * radius);
+) -> Result<(Chains, Refined), String> {
+    // Chords between grid crossings sag at most spacing^2 / (8 radius)
+    // toward a corner; refined chords at most `locate`.
+    let coarse = locate + spacing * spacing / (8. * radius);
+    let fine = 2. * locate;
     let nx = ((hi[0] - lo[0]) / spacing).ceil().max(1.) as usize + 1;
     let ny = ((hi[1] - lo[1]) / spacing).ceil().max(1.) as usize + 1;
     crate::resources::check_memory((nx * ny) as u128 * 64, "pencil sample grid")?;
@@ -124,68 +368,20 @@ pub(crate) fn creases(
             grid.push(sample(surface, at(i, j), radius, work, cancel)?);
         }
     }
-    // Crossing point on each grid edge, keyed (cell index, horizontal?).
+    // Crossing point on each grid edge, keyed (cell index, horizontal?),
+    // and the push of each point beside a wall (keyed by the point's bits).
     let mut crossings: HashMap<(usize, bool), [f64; 2]> = HashMap::new();
-    let mut edge = |a: [f64; 2],
-                    b: [f64; 2],
-                    sa: &Sample,
-                    sb: &Sample,
-                    key: (usize, bool),
-                    work: &mut SurfaceWork|
-     -> Result<(), String> {
-        if angle(sa.n, sb.n) < min_angle {
-            return Ok(());
-        }
-        let (mut p, mut q) = (a, b);
-        let copy = |s: &Sample| Sample {
-            base: s.base,
-            h: s.h,
-            n: s.n,
-            p: s.p,
-        };
-        let (mut sp, mut sq) = (copy(sa), copy(sb));
-        while (q[0] - p[0]).hypot(q[1] - p[1]) > locate {
-            let x = [(p[0] + q[0]) / 2., (p[1] + q[1]) / 2.];
-            let s = sample(surface, x, radius, work, cancel)?;
-            if angle(s.n, sa.n) <= angle(s.n, sb.n) {
-                (p, sp) = (x, s);
-            } else {
-                (q, sq) = (x, s);
+    let mut pushes: HashMap<[u64; 2], [f64; 2]> = HashMap::new();
+    let bits = |p: [f64; 2]| [p[0].to_bits(), p[1].to_bits()];
+    let place = |found: Found, pushes: &mut HashMap<[u64; 2], [f64; 2]>| -> [f64; 2] {
+        match found.push {
+            None => found.at,
+            Some(push) => {
+                let point = [found.at[0] + fine * push[0], found.at[1] + fine * push[1]];
+                pushes.insert(bits(point), push);
+                point
             }
         }
-        let rise = |from: &Sample, to: &Sample| {
-            (0..3)
-                .map(|k| (to.p[k] - from.p[k]) * from.n[k])
-                .sum::<f64>()
-        };
-        // The machining base is a limit, not part of the part.
-        if sp.base
-            || sq.base
-            || angle(sp.n, sq.n) < min_angle
-            || rise(&sp, &sq).max(rise(&sq, &sp)) <= locate
-        {
-            return Ok(()); // convex edge or smooth turn: no crease here
-        }
-        // Beside a wall the ball-center height jumps: keep the point on the
-        // low side, pushed off the wall (along the high side's horizontal
-        // normal) by `margin`, so chords between crease points (sagitta at
-        // most the margin) stay clear of the corner.
-        let point = if (sp.h - sq.h).abs() > 16. * locate {
-            let (low, high) = if sp.h < sq.h { (p, &sq) } else { (q, &sp) };
-            let len = high.n[0].hypot(high.n[1]);
-            if len > 0. {
-                [
-                    low[0] + margin * high.n[0] / len,
-                    low[1] + margin * high.n[1] / len,
-                ]
-            } else {
-                low
-            }
-        } else {
-            [(p[0] + q[0]) / 2., (p[1] + q[1]) / 2.]
-        };
-        crossings.insert(key, point);
-        Ok(())
     };
     for j in 0..ny {
         for i in 0..nx {
@@ -193,29 +389,117 @@ pub(crate) fn creases(
                 return Err("pencil detection cancelled".into());
             }
             let k = j * nx + i;
-            if i + 1 < nx {
-                edge(
+            for (there, other, key) in [
+                (i + 1 < nx, k + 1, (k, true)),
+                (j + 1 < ny, k + nx, (k, false)),
+            ] {
+                if !there {
+                    continue;
+                }
+                let b = if key.1 { at(i + 1, j) } else { at(i, j + 1) };
+                if let Some(found) = crossing(
+                    surface,
                     at(i, j),
-                    at(i + 1, j),
+                    b,
                     &grid[k],
-                    &grid[k + 1],
-                    (k, true),
+                    &grid[other],
+                    radius,
+                    min_angle,
+                    locate,
                     work,
-                )?;
-            }
-            if j + 1 < ny {
-                edge(
-                    at(i, j),
-                    at(i, j + 1),
-                    &grid[k],
-                    &grid[k + nx],
-                    (k, false),
-                    work,
-                )?;
+                    cancel,
+                )? {
+                    crossings.insert(key, place(found, &mut pushes));
+                }
             }
         }
     }
-    Ok(link(&crossings, nx, ny))
+    let mut made = Refined::default();
+    let mut chains = link(&crossings, nx, ny);
+    for chain in &mut chains {
+        let mut out = vec![chain[0]];
+        // Whether the chord ending at each point of `out` was refined.
+        let mut refined = vec![true];
+        for w in chain.windows(2) {
+            let mut stack = vec![(w[0], w[1])];
+            while let Some((a, b)) = stack.pop() {
+                if cancel.is_cancelled() {
+                    return Err("pencil detection cancelled".into());
+                }
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let length = d[0].hypot(d[1]);
+                if length <= 4. * locate {
+                    out.push(b);
+                    refined.push(true);
+                    continue;
+                }
+                let m = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+                let across = [-0.25 * d[1], 0.25 * d[0]];
+                let (p, q) = (
+                    [m[0] - across[0], m[1] - across[1]],
+                    [m[0] + across[0], m[1] + across[1]],
+                );
+                let (sp, sq) = (
+                    sample(surface, p, radius, work, cancel)?,
+                    sample(surface, q, radius, work, cancel)?,
+                );
+                let found = crossing(
+                    surface, p, q, &sp, &sq, radius, min_angle, locate, work, cancel,
+                )?;
+                let Some(found) = found else {
+                    made.unrefined += 1;
+                    out.push(b);
+                    refined.push(false);
+                    continue;
+                };
+                let x = place(found, &mut pushes);
+                let off = (d[0] * (x[1] - a[1]) - d[1] * (x[0] - a[0])).abs() / length;
+                if off <= locate {
+                    out.push(b);
+                    refined.push(true);
+                } else {
+                    crate::resources::check_memory(
+                        (out.len() + stack.len()) as u128 * 64,
+                        "pencil crease points",
+                    )?;
+                    made.added += 1;
+                    stack.push((x, b));
+                    stack.push((a, x));
+                }
+            }
+        }
+        // A point beside a wall next to a chord that was not refined is
+        // held off the wall by the sample grid's sagitta bound.
+        let closed = out.first() == out.last() && out.len() > 2;
+        let last = out.len() - 1;
+        let moved: Vec<[f64; 2]> = (0..out.len())
+            .map(|i| {
+                let next = if i < last {
+                    refined[i + 1]
+                } else if closed {
+                    refined[1]
+                } else {
+                    true
+                };
+                let before = if i > 0 {
+                    refined[i]
+                } else if closed {
+                    refined[last]
+                } else {
+                    true
+                };
+                match pushes.get(&bits(out[i])) {
+                    Some(push) if !(next && before) => [
+                        out[i][0] + (coarse - fine).max(0.) * push[0],
+                        out[i][1] + (coarse - fine).max(0.) * push[1],
+                    ],
+                    _ => out[i],
+                }
+            })
+            .collect();
+        *chain = moved;
+    }
+    Ok((chains, made))
 }
 
 /// Link grid-edge crossings, keyed (node index, horizontal edge?), cell by
@@ -390,6 +674,126 @@ mod tests {
     }
 
     #[test]
+    fn the_crease_round_a_boss_is_placed_alike_on_any_sample_grid() {
+        // Round the boss (8..16 by 4..12) a ball of radius 2 touches the
+        // floor and a wall with its centre 2 mm from the wall, and round a
+        // corner 2 mm from the corner's edge: the crease is the boss's
+        // outline grown by 2 mm. Its points are held off the wall by twice
+        // the locating tolerance, and are located to that tolerance.
+        let cancel = AtomicBool::new(false);
+        let surface = boss().prepare(0., 1e-5, &cancel).unwrap();
+        let off = |p: [f64; 2]| {
+            let dx = (8. - p[0]).max(p[0] - 16.).max(0.);
+            let dy = (4. - p[1]).max(p[1] - 12.).max(0.);
+            dx.hypot(dy) - 2.
+        };
+        let locate = 0.001;
+        for spacing in [0.5, 1., 2.] {
+            let mut work = SurfaceWork::default();
+            let (chains, made) = creases(
+                &surface,
+                [0., 0.],
+                [24., 16.],
+                spacing,
+                2.,
+                20f64.to_radians(),
+                locate,
+                &mut work,
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(chains.len(), 1, "{spacing}");
+            assert_eq!(made.unrefined, 0, "{spacing}");
+            // The corners' quarter circles of radius 2 are what a grid of
+            // 1 or 2 mm cuts across: by 0.06 and 0.27 mm before.
+            assert!(made.added > 16, "{spacing} {made:?}");
+            let chain = &chains[0];
+            assert_eq!(chain.first(), chain.last());
+            for w in chain.windows(2) {
+                let middle = [0.5 * (w[0][0] + w[1][0]), 0.5 * (w[0][1] + w[1][1])];
+                for p in [w[0], middle] {
+                    assert!(
+                        off(p) > -2. * locate && off(p) < 4. * locate,
+                        "{spacing} {p:?} {}",
+                        off(p)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flank_guides_do_not_fold_back_inside_a_bend() {
+        let cancel = AtomicBool::new(false);
+        // A crease with a right-angle bend, points 0.25 mm apart.
+        let mut crease: Vec<[f64; 2]> = (0..=40).map(|i| [0.25 * i as f64, 0.]).collect();
+        crease.extend((1..=40).map(|i| [10., 0.25 * i as f64]));
+        let length = |runs: &[Vec<[f64; 2]>]| -> f64 {
+            runs.iter()
+                .flat_map(|r| r.windows(2))
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum()
+        };
+        let near = |p: [f64; 2]| {
+            crease
+                .iter()
+                .map(|c| (c[0] - p[0]).hypot(c[1] - p[1]))
+                .fold(f64::INFINITY, f64::min)
+        };
+        // Outside the bend the whole guide stands: one run, the crease's
+        // length and the way round the corner.
+        let outside = flanks(&crease, -1.5, &cancel).unwrap();
+        assert_eq!(outside.len(), 1);
+        assert_eq!(outside[0].len(), crease.len());
+        // Inside it the guide's two legs cross 1.5 mm short of the corner:
+        // the points past the crossing, nearer the other leg than 1.5 mm,
+        // are cut out, and two runs are left, each 1.5 mm shorter.
+        let inside = flanks(&crease, 1.5, &cancel).unwrap();
+        assert_eq!(inside.len(), 2);
+        assert!((length(&inside) - 17.).abs() < 0.6, "{}", length(&inside));
+        for p in inside.iter().flatten() {
+            assert!(near(*p) >= 1.5 * 0.9, "{p:?}");
+        }
+        // The plain guide runs on to the corner on both legs.
+        let plain = flank(&crease, 1.5).unwrap();
+        assert!(plain.iter().any(|p| near(*p) < 1.2));
+    }
+
+    #[test]
+    fn chains_are_cut_in_the_order_that_travels_least() {
+        let ring = |x: f64| vec![[x, 0.], [x + 1., 0.], [x + 1., 1.], [x, 1.], [x, 0.]];
+        let chains = vec![
+            vec![[0., 0.], [5., 0.]],
+            // Found next, but far away.
+            vec![[40., 0.], [45., 0.]],
+            // An open chain whose far end is the near one.
+            vec![[9., 0.], [6., 0.]],
+            // A closed chain nearest at its third point.
+            ring(10.),
+        ];
+        let ordered = order(chains.clone());
+        assert_eq!(ordered[0], chains[0]);
+        assert_eq!(ordered[1], vec![[6., 0.], [9., 0.]]);
+        // The ring, from its point nearest (9, 0): (10, 0).
+        assert_eq!(ordered[2], ring(10.));
+        assert_eq!(ordered[3], chains[1]);
+        let travel = |list: &[Vec<[f64; 2]>]| -> f64 {
+            list.windows(2)
+                .map(|w| {
+                    let (a, b) = (w[0][w[0].len() - 1], w[1][0]);
+                    (a[0] - b[0]).hypot(a[1] - b[1])
+                })
+                .sum()
+        };
+        assert!(travel(&ordered) < 0.5 * travel(&chains));
+        // A ring entered from elsewhere starts at its nearest point.
+        let turned = order(vec![vec![[0., 5.], [11., 5.]], ring(10.)]);
+        assert_eq!(turned[1][0], [11., 1.]);
+        assert_eq!(turned[1].first(), turned[1].last());
+        assert_eq!(turned[1].len(), 5);
+    }
+
+    #[test]
     fn crease_around_a_boss_is_one_closed_loop() {
         let cancel = AtomicBool::new(false);
         let surface = boss().prepare(0., 1e-5, &cancel).unwrap();
@@ -405,7 +809,8 @@ mod tests {
             &mut work,
             &cancel,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         let lengths: Vec<f64> = chains
             .iter()
             .map(|c| {
@@ -453,6 +858,7 @@ mod tests {
                 &cancel,
             )
             .unwrap()
+            .0
         };
         assert!(count(rise).is_empty(), "ridge");
         let valley = count(-rise);
