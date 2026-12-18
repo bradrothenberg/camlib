@@ -387,7 +387,11 @@ fn scallop_offsets_cover_the_dome_without_gouging() {
     op.stepover_mm = 0.5;
     let (motions, plan, stock) = run(&m, op);
     assert_eq!(plan.report().strategy, "scallop");
-    assert!(plan.report().rows > 10, "{}", plan.report().rows);
+    // The offsets are linked along the part into few paths (one here), so
+    // the rows no longer count them; the levels do (#44).
+    let levels = plan.report().geodesic.as_ref().map(|g| g.levels);
+    assert!(levels.is_some_and(|n| n > 10), "{levels:?}");
+    assert!(plan.report().rows >= 1);
     assert_eq!(plan.report().rows_completed, plan.report().rows);
     assert!(motions.iter().any(|m| m.kind == MoveKind::Cut));
     assert!(stock.volume().removed_lower_mm3 > 8.);

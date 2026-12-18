@@ -2224,6 +2224,7 @@ pub(crate) fn passes(
     seed: &GeodesicSeed,
     tool_centre: bool,
     slopes: Option<(f64, f64)>,
+    sense: Option<bool>,
     work: &mut SurfaceWork,
     cancel: &impl CancelSignal,
 ) -> Result<Planned, String> {
@@ -2442,6 +2443,7 @@ pub(crate) fn passes(
         &cuts,
         centre,
         &rims,
+        sense.map(|conventional| (&field, conventional)),
         work,
         cancel,
     )?;
@@ -2733,7 +2735,7 @@ fn centre_mode(
     report.drive_triangles = cdrive.t.len();
     report.centre_spacing_mm = Some(centre_spacing(&cdrive, &planned, stepover, cancel)?);
     let (linked, stay_down) = link(
-        drive, surface, r, stepover, &cuts, centre, &rims, work, cancel,
+        drive, surface, r, stepover, &cuts, centre, &rims, None, work, cancel,
     )?;
     report.stay_down_links = stay_down;
     report.retract_links = linked.len().saturating_sub(1);
@@ -2831,6 +2833,7 @@ fn link(
     fits: &[Fitted],
     centre: Vec<Vec<[f64; 2]>>,
     rims: &[Vec<[f64; 2]>],
+    sense: Option<(&Field, bool)>,
     work: &mut SurfaceWork,
     cancel: &impl CancelSignal,
 ) -> Result<Linked, String> {
@@ -3011,6 +3014,55 @@ fn link(
             rings.push((*k, xy(f)))
         }
     }
+    // With a cutting sense (`sense`: the seed's field, and whether the cut
+    // is conventional) each pass is turned so that the surface still to be
+    // cut (farther from the seed) lies on the cutter's right for a climb
+    // cut with a clockwise spindle, on its left for a conventional one.
+    // Which side that is, is read from the field either side of the pass's
+    // contact with the part: at up to sixteen of its segments, where the
+    // ball touches the part with its centre at the segment's middle, a
+    // quarter stepover to the right and to the left of the pass in plan. A
+    // pass the field does not decide (none of those points is on the drive
+    // surface, or a fill pass along a ridge, as far from the seed on one
+    // side as on the other) is left as it came.
+    if let Some((field, conventional)) = sense {
+        let value = |q: [f64; 2]| -> Option<f64> {
+            drive
+                .candidates(q[0], q[1])
+                .iter()
+                .filter_map(|&t| drive.bary_xy(t, q).map(|l| (t, drive.point(t, l))))
+                .max_by(|a, b| a.1[2].total_cmp(&b.1[2]))
+                .map(|(t, point)| field.at(t, point))
+        };
+        for (_, p) in rings.iter_mut() {
+            let step = (p.len() / 16).max(1);
+            let (mut sum, mut scale) = (0f64, 0f64);
+            for w in p.windows(2).step_by(step) {
+                if cancel.is_cancelled() {
+                    return Err("geodesic planning cancelled".into());
+                }
+                let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                let l = metallic::hypot(d[0], d[1]);
+                if l <= 0. {
+                    continue;
+                }
+                let m = [0.5 * (w[0][0] + w[1][0]), 0.5 * (w[0][1] + w[1][1])];
+                let touch = surface.contact(m, r, work, cancel)?.contact_xy(m);
+                let off = [0.25 * stepover * d[1] / l, -0.25 * stepover * d[0] / l];
+                if let (Some(right), Some(left)) = (
+                    value([touch[0] + off[0], touch[1] + off[1]]),
+                    value([touch[0] - off[0], touch[1] - off[1]]),
+                ) {
+                    sum += right - left;
+                    scale += (right - left).abs();
+                }
+            }
+            // Decided when the sides differ one way over most of it.
+            if sum.abs() > 0.5 * scale && scale > 0. && (sum > 0.) == conventional {
+                p.reverse();
+            }
+        }
+    }
     let mut down = 0;
     // Excursions per ring point: (ring, point index) -> fills, in order.
     let mut excursions: HashMap<(usize, usize), Vec<Vec<[f64; 2]>>> = HashMap::new();
@@ -3076,6 +3128,11 @@ fn link(
     // (along that direction) as that point is from `at`, so the link to it
     // is a lane change at a 1:2 slope rather than a step sideways; an open
     // pass from its nearer end.
+    //
+    // With a cutting sense the passes come already turned for it (`sensed`,
+    // at the top) and keep their direction here: a ring is only started
+    // where the link wants it.
+    let fixed = sense.is_some();
     let orient =
         |mut p: Vec<[f64; 2]>, at: Option<[f64; 2]>, head: Option<[f64; 2]>| -> Vec<[f64; 2]> {
             if is_closed(&p) {
@@ -3086,7 +3143,7 @@ fn link(
                         a[0] * b[1] - b[0] * a[1]
                     })
                     .sum();
-                if area < 0. {
+                if !fixed && area < 0. {
                     p.reverse();
                 }
                 // The ring started at point `q` of its side `j`.
@@ -3149,7 +3206,8 @@ fn link(
                     }
                 }
                 p.push(p[0]);
-            } else if let Some(at) = at
+            } else if !fixed
+                && let Some(at) = at
                 && d2(p[p.len() - 1], at) < d2(p[0], at)
             {
                 p.reverse();

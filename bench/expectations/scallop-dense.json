@@ -2,33 +2,33 @@
   "name": "scallop-dense",
   "operations": {
     "scallop": {
-      "air_cut_mm": 4364.541,
-      "cut_mm": 7760.712,
-      "cycle_seconds_exact_stop": 1930.128,
-      "cycle_seconds_tangent": 1807.073,
+      "air_cut_mm": 932.658,
+      "cut_mm": 3830.639,
+      "cycle_seconds_exact_stop": 642.541,
+      "cycle_seconds_tangent": 636.931,
       "link_mm": 0.0,
-      "moves": 35081,
-      "plunges": 8437,
-      "rapid_mm": 4086.214,
-      "removed_mm3": 29.336,
-      "retracts": 720
+      "moves": 2445,
+      "plunges": 105,
+      "rapid_mm": 726.617,
+      "removed_mm3": 29.135,
+      "retracts": 210
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 1930.128,
-    "cycle_seconds_tangent": 1807.073,
+    "cycle_seconds_exact_stop": 642.541,
+    "cycle_seconds_tangent": 636.931,
     "material": {
       "leftover_mm3": [
         0.0,
-        143.571
+        143.771
       ],
       "overcut_mm3": [
         0.0,
-        81.045
+        85.646
       ]
     },
-    "moves": 35081,
+    "moves": 2445,
     "post_error": null,
-    "posted_blocks": 35104
+    "posted_blocks": 2468
   }
 }

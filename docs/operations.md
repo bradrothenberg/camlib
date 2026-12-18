@@ -2752,26 +2752,43 @@ including when floating-point stepping exceeds the estimated point count.
 ### Scallop: `Scallop`
 
 `Scallop(id, tool, surface, floor_z_mm, stepover_mm, clearance_z_mm)` cuts
-offsets of the stock outline (grown by the tool radius) measured along the
-surface, `stepover_mm` apart, so the stepover stays about constant on steep
-and shallow areas alike (the usual scallop / constant-stepover strategy). The
-distance is computed over the ball-center surface on a sample grid (8
-neighbours, so within about 8% of the true surface distance); each offset is
-cut as a pass with every chord lifted and checked like `Parallel`.
+offsets of the surface's boundary measured along the part, `stepover_mm`
+apart, so the stepover, and with it the scallop, is the same on steep and
+shallow areas alike (the usual scallop / constant-stepover strategy). The
+passes are the exact iso-curves of the distance along the part from the
+boundary of its upward faces: the planner of [`Geodesic`](#geodesic-geodesic)
+with `seed="boundary"`, in contact mode, with its certified coverage, fill
+passes and report (`report["geodesic"]`), and every chord lifted and checked
+like `Parallel`.
+
+The stepover is a stepover on the part (#44). Until then it was measured
+over a grid of the ball's centres, which is a stepover on the surface the
+centre moves on, the part's grown by the ball's radius: on a dome of radius
+R the passes were R / (R + r) of the stepover apart on the part (measured
+0.4345 mm for 0.5 on a 20 mm dome with a 3 mm ball: 13% more cutting than
+asked for), and in a hollow of radius R they were R / (R - r) of it apart
+(0.667 mm for 0.5 in a 12 mm hollow), so the scallop there was higher than
+the stepover's. Measured now on both, from the cut: the median distance
+between neighbouring turns is the stepover to within 0.001 mm, and none is
+more than 1.2% over.
 
 Direction: the passes work inward, so the side of each pass further from the
-boundary is the stock still to cut. `cutting_sense` is `"climb"` (the default)
-or `"conventional"` with a clockwise spindle: that stock on the cutter's right
-or on its left, on every pass (round a dome, climb runs clockwise seen from
-above). Each pass is turned from the distance field on both sides of it; before
-#618 a pass ran whichever way its contour was traced.
+boundary is the surface still to cut. `cutting_sense` is `"climb"` (the
+default) or `"conventional"` with a clockwise spindle: that surface on the
+cutter's right or on its left, on every pass (round a dome, climb runs
+clockwise seen from above). Each pass is turned from the distance on both
+sides of it. Holding one sense means an open pass cannot be cut back along
+the next one, so there are more links than `Geodesic` makes, which cuts
+either way; where a pass cannot be entered as it is turned (stock stands
+over its start and its path climbs from there) it is taken from another end
+before anything is refused (`retaken_passes`: an open pass is then cut
+against the sense).
 
-Set `intrinsic_spacing=True` to use the geodesic boundary distance on the
-triangulated ball-centre samples. In Rust, select `FinishPattern::ScallopIntrinsic`.
-The existing grid contour interpolation and cutter-path checks still apply.
-The distance is measured on the sampled tool-centre mesh, so it depends on the
-sampling and describes the guide spacing. Use the existing material check to
-measure actual leftover stock and ridge height.
+Set `intrinsic_spacing=True` for the earlier measure along the surface the
+ball's centre moves on (the exact distance on the triangulated ball-centre
+samples; in Rust, `FinishPattern::ScallopIntrinsic`), with the grid's contour
+interpolation. Its stepover is the guide spacing of the tool's centre, not
+the spacing on the part: closer than asked on a boss, farther in a hollow.
 
 ### Geodesic: `Geodesic`
 

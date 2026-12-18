@@ -2,33 +2,33 @@
   "name": "scallop",
   "operations": {
     "scallop": {
-      "air_cut_mm": 426.921,
-      "cut_mm": 1209.396,
-      "cycle_seconds_exact_stop": 247.387,
-      "cycle_seconds_tangent": 228.148,
+      "air_cut_mm": 174.361,
+      "cut_mm": 843.752,
+      "cycle_seconds_exact_stop": 140.099,
+      "cycle_seconds_tangent": 137.559,
       "link_mm": 0.0,
-      "moves": 3502,
-      "plunges": 606,
-      "rapid_mm": 412.328,
-      "removed_mm3": 23.015,
-      "retracts": 55
+      "moves": 640,
+      "plunges": 21,
+      "rapid_mm": 222.386,
+      "removed_mm3": 22.614,
+      "retracts": 42
     }
   },
   "toolpath": {
-    "cycle_seconds_exact_stop": 247.387,
-    "cycle_seconds_tangent": 228.148,
+    "cycle_seconds_exact_stop": 140.099,
+    "cycle_seconds_tangent": 137.559,
     "material": {
       "leftover_mm3": [
         0.0,
-        149.892
+        150.292
       ],
       "overcut_mm3": [
         0.0,
-        79.144
+        81.757
       ]
     },
-    "moves": 3502,
+    "moves": 640,
     "post_error": null,
-    "posted_blocks": 3525
+    "posted_blocks": 663
   }
 }

@@ -1829,10 +1829,37 @@ impl ParallelPlan {
         } else {
             None
         };
-        if matches!(
-            op.pattern,
-            FinishPattern::Scallop | FinishPattern::ScallopIntrinsic
-        ) {
+        let mut geodesic_report = None;
+        let conventional = op.cutting_sense == Some(crate::adaptive::CuttingSense::Conventional);
+        if matches!(op.pattern, FinishPattern::Scallop) {
+            // Scallop's passes are the exact offsets of the surface's
+            // boundary measured along the part (#44): the geodesic planner
+            // from the boundary, in contact mode, its passes turned for the
+            // cutting sense. They were contours of a distance over a grid of
+            // the ball's centres, which is a stepover on the surface the
+            // centre moves on, not on the part: on a dome of radius R the
+            // passes were R / (R + r) of the stepover apart (13% under on a
+            // 20 mm dome with a 3 mm ball), and in a hollow of radius R they
+            // were R / (R - r) of it apart (a third over in a 12 mm hollow),
+            // so the scallop there was higher than the stepover's.
+            let (found, report) = geodesic::passes(
+                mesh,
+                &surface,
+                op.stepover_mm,
+                inflated,
+                radius + op.stock_to_leave_mm,
+                op.path_error_mm,
+                &GeodesicSeed::Boundary,
+                false,
+                limits.take(),
+                Some(conventional),
+                &mut slope_work,
+                cancel,
+            )?;
+            passes = found;
+            geodesic_report = Some(report);
+        }
+        if matches!(op.pattern, FinishPattern::ScallopIntrinsic) {
             let spacing = (op.stepover_mm / 4.)
                 .min(radius / 4.)
                 .min((8. * radius * op.path_error_mm).sqrt());
@@ -1843,13 +1870,12 @@ impl ParallelPlan {
                 spacing,
                 op.stepover_mm,
                 inflated,
-                matches!(op.pattern, FinishPattern::ScallopIntrinsic),
-                op.cutting_sense == Some(crate::adaptive::CuttingSense::Conventional),
+                true,
+                conventional,
                 &mut slope_work,
                 cancel,
             )?;
         }
-        let mut geodesic_report = None;
         if let FinishPattern::Geodesic { seed, tool_centre } = &op.pattern {
             // Geodesic plans inside its slope range (the drive surface is
             // the faces within it): its passes are not cut afterwards.
@@ -1863,6 +1889,7 @@ impl ParallelPlan {
                 seed,
                 *tool_centre,
                 limits.take(),
+                None,
                 &mut slope_work,
                 cancel,
             )?;
@@ -2636,13 +2663,15 @@ impl ParallelPlan {
     /// - A ring (a closed pass of Scallop or Geodesic, whose start is the
     ///   planner's choice) is started at its highest point instead, then at
     ///   each quarter of the way round from there. Its direction is kept.
-    /// - An open pass of Geodesic (its direction is the planner's choice
-    ///   too) is taken from its other end.
+    /// - An open pass of Scallop or Geodesic is taken from its other end.
+    ///   For Scallop that cuts this one pass against its cutting sense: a
+    ///   choice of cut, made where the other course was to refuse the job
+    ///   (a fill pass along a ridge, which has uncut surface on neither
+    ///   side, has no sense to lose).
     ///
-    /// Passes whose start or direction the caller gave (a projected path, a
-    /// spiral, a spoke, a morphed pass, a pencil trace) are left as they
-    /// are, and so is everything where `cutting_sense` was asked for and
-    /// turning would break it.
+    /// Both are counted (`retaken_passes`). Passes whose start or direction
+    /// the caller gave (a projected path, a spiral, a spoke, a morphed
+    /// pass, a pencil trace) are left as they are.
     fn retake_pass(
         &mut self,
         stock: &Stock,
@@ -2676,7 +2705,7 @@ impl ParallelPlan {
                 turned.push(turned[0]);
                 candidates.push(turned);
             }
-        } else if matches!(self.op.pattern, FinishPattern::Geodesic { .. }) {
+        } else {
             candidates.push(given.iter().rev().copied().collect());
         }
         for candidate in candidates {

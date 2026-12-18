@@ -136,13 +136,20 @@ class IntrinsicScallopTest(unittest.TestCase):
                 self.assertTrue(material["complete"])
                 leftover = material["residual"]["volume_mm3"]
                 measurements.append((out["text"], out["motions"], leftover, dome_ridge(posted, out["motions"])))
-        legacy, intrinsic = measurements
-        self.assertNotEqual(legacy[0], intrinsic[0])
-        self.assertLess(intrinsic[1], legacy[1])
+        on_part, intrinsic = measurements
+        self.assertNotEqual(on_part[0], intrinsic[0])
         self.assertLess(intrinsic[-1][0], 0.049)
-        self.assertLessEqual(intrinsic[-1][1], legacy[-1][1] + 0.001)
+        # The default is the exact offset measured along the part (#44); the intrinsic option measures along the
+        # surface the ball's centre moves on, which on this dome puts its passes closer than asked. So the default
+        # now posts fewer moves for the same stepover (661 against 854), with a lower and no less even ridge
+        # (0.037 against 0.046 mm at most; spread 0.022 against 0.024). Before #44 the default was a distance over
+        # a grid of the ball's centres, and this test held the intrinsic option to be no worse than that.
+        self.assertLess(on_part[1], intrinsic[1])
+        self.assertLess(on_part[-1][0], 0.049)
+        self.assertLessEqual(on_part[-1][0], intrinsic[-1][0] + 0.001)
+        self.assertLessEqual(on_part[-1][1], intrinsic[-1][1] + 0.001)
         print(
             "Curved offsets (posted moves, residual stock mm³ bounds, sampled max and p90-p10 mm):",
-            legacy[1:],
+            on_part[1:],
             intrinsic[1:],
         )
