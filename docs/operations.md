@@ -2286,7 +2286,11 @@ lines, since the pattern is chorded four times finer to leave room for the
 arc). Where no arc fits, as on a sloping pass, that room goes to merging the
 finer chords again wherever the merged chord holds the path error, so the
 option costs few blocks there (3% more on a 40 mm dome; fewer than without
-it where part of the pass is level). To retain
+it where part of the pass is level). Beside the part, where the ball rests
+on the machining base and on no face, level runs are fitted as well (#40):
+the ball cannot go below the base, so there is nothing more to bound a chord
+against (a spiral round a 60 x 50 mm block: 209 arcs there for 850 of its
+2,350 lines; the rest is where the ball rolls over the block's edge). To retain
 G2/G3 where the machine and post precision allow it, use
 `LoweringOptions(native_arcs=True)`. Existing stock, machine and
 decoded-program verification still apply to the posted output.

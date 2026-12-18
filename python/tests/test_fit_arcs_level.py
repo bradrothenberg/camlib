@@ -108,6 +108,56 @@ class FitArcsLevelTest(unittest.TestCase):
                 self.assertGreaterEqual(off, -part.MAX_ERROR - 1e-6)
                 self.assertLess(off, part.MAX_ERROR + 0.005 + 0.005 + 1e-3)
 
+    def test_a_spiral_beside_the_part_is_arcs_too(self):
+        """A spiral over the whole part runs out past the block, the ball on the machining base there (0.1 mm under
+        the block's top). No arc was fitted there: the proof asked for a face under each chord, and beside the part
+        there is none, only the base, which the ball cannot go below (#40)."""
+
+        def spiral(fit):
+            return lambda tool: Spiral(
+                "s", tool, self.mesh, part.BASE - 0.1, 0.5, 40, (part.CX, part.CY),
+                entry=RampEntry(angle_deg=10, min_length_mm=1), fit_arcs=fit, **CUT,
+            )  # fmt: skip
+
+        def beside(move):
+            end = move["curve"]["end"]
+            return end[0] < 0 or end[0] > part.LENGTH or end[1] < 0 or end[1] > part.WIDTH
+
+        def length(move):
+            curve = move["curve"]
+            if curve["kind"] == "line":
+                return math.dist(curve["start"], curve["end"])
+            return abs(curve["sweep_rad"]) * math.dist(curve["start"][:2], curve["center"][:2])
+
+        plain, _ = run(self.mesh, spiral(False))
+        fitted, report = run(self.mesh, spiral(True))
+        arcs = [m for m in fitted if beside(m) and m["curve"]["kind"] == "arc"]
+        lines = [m for m in fitted if beside(m) and m["curve"]["kind"] == "line"]
+        # 209 arcs where there were none, carrying two thirds of the cutting beside the block (the rest is where
+        # the ball rolls over the block's edge, which is not level).
+        self.assertGreater(len(arcs), 150)
+        self.assertGreater(sum(map(length, arcs)), 0.6 * sum(map(length, arcs + lines)))
+        self.assertLess(len(lines), 0.7 * sum(1 for m in plain if beside(m)))
+        # On the part's own floor nearly all of it is arcs, as before.
+        self.assertLess(len(fitted), 0.75 * len(plain))
+        # An arc beside the block is at the base: the ball's tip on the floor plane, to the planning margin (or on
+        # the block's top, for one that only ends on the block's edge).
+        on_base = [m for m in arcs if abs(m["curve"]["end"][2] - (part.BASE - 0.1)) < 0.02]
+        self.assertGreater(len(on_base), 0.9 * len(arcs))
+        for move in arcs:
+            self.assertEqual(move["curve"]["start"][2], move["curve"]["end"][2])
+            self.assertLess(abs(move["curve"]["end"][2] - part.BASE + 0.05), 0.08)
+        # And the ball is nowhere in the part along them (the middle of each arc too).
+        for move in arcs:
+            curve = move["curve"]
+            cx, cy = curve["center"][:2]
+            radius = math.dist(curve["start"][:2], (cx, cy))
+            a0 = math.atan2(curve["start"][1] - cy, curve["start"][0] - cx)
+            for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+                a = a0 + t * curve["sweep_rad"]
+                centre = (cx + radius * math.cos(a), cy + radius * math.sin(a), curve["start"][2] + part.BALL)
+                self.assertGreaterEqual(part.part_distance(centre), part.BALL - part.MAX_ERROR - 1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

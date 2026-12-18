@@ -2979,14 +2979,26 @@ impl ParallelPlan {
                     certified = false;
                     break;
                 }
-                let excess = self.surface.horizontal_excess_bound(
-                    w[0],
-                    w[1],
-                    self.inflated - band,
-                    self.op.path_error_mm,
-                    &mut work,
-                    cancel,
-                )?;
+                // On the machining base (beside the part, where the ball
+                // rests on the floor plane and on no face) there is no face
+                // to bound the chord against, and none is needed: the ball
+                // can go no lower than the base, so the smaller contact
+                // ball is the band below the chord and no more. (Without
+                // this no arc was fitted beside a part: half the chords of
+                // a spiral round a 60 x 50 mm block stayed lines, #40.)
+                let on_base = w[0][2].max(w[1][2]) <= self.op.floor_z_mm + self.inflated + level;
+                let excess = if on_base {
+                    Some(band)
+                } else {
+                    self.surface.horizontal_excess_bound(
+                        w[0],
+                        w[1],
+                        self.inflated - band,
+                        self.op.path_error_mm,
+                        &mut work,
+                        cancel,
+                    )?
+                };
                 let Some(excess) = excess.filter(|e| *e <= self.op.path_error_mm) else {
                     certified = false;
                     break;
