@@ -2958,7 +2958,7 @@ impl ParallelPlan {
         self.stack.clear();
         self.prepared_segment = None;
         self.report.work = work;
-        Ok(())
+        self.row_vertices(cancel)
     }
     /// A pattern pass is entered and left vertically. Above a contact the
     /// cutter only moves away from the protected solid, which is extruded
@@ -2981,7 +2981,7 @@ impl ParallelPlan {
         self.stack.clear();
         self.prepared_segment = None;
         self.report.work = work;
-        Ok(())
+        self.row_vertices(cancel)
     }
     /// After `plan_entry` refused the pass as it is given: the same pass
     /// taken from another end, where its entry can be planned. True when
@@ -3155,7 +3155,7 @@ impl ParallelPlan {
         if !self.op.fit_arcs
             || self.flat.is_some()
             || self.shift != 0.
-            || self.op.pattern.is_raster()
+            || (self.op.pattern.is_raster() && self.op.pass_angle_deg.is_some())
             || self.op.limits.is_some()
             || self.op.rest_threshold_mm.is_some()
             || self.move_depth.is_some()
@@ -3197,6 +3197,9 @@ impl ParallelPlan {
             || (start[2] - self.tip_offset - self.position[2]).abs() > level
         {
             return Ok(None);
+        }
+        if self.op.pattern.is_raster() {
+            return self.fitted_row_arc(first, budget, level, cancel);
         }
         // With `fit_helices` a run need not be level (#40): a turn that
         // climbs evenly is a helix, fitted below with its height linear in
@@ -3260,85 +3263,9 @@ impl ParallelPlan {
             if band > budget {
                 continue;
             }
-            let mut maximum: f64 = 0.;
-            let mut certified = true;
-            for w in vertices.windows(2) {
-                if !self.surface.segment_clear(
-                    w[0],
-                    w[1],
-                    self.protected + band,
-                    &mut work,
-                    cancel,
-                )? {
-                    certified = false;
-                    break;
-                }
-                // On the machining base (beside the part, where the ball
-                // rests on the floor plane and on no face) there is no face
-                // to bound the chord against, and none is needed: the ball
-                // can go no lower than the base, so the smaller contact
-                // ball is the band below the chord and no more. (Without
-                // this no arc was fitted beside a part: half the chords of
-                // a spiral round a 60 x 50 mm block stayed lines, #40.)
-                let on_base = w[0][2].max(w[1][2]) <= self.op.floor_z_mm + self.inflated + level;
-                let excess = if on_base {
-                    Some(band)
-                } else if (w[0][2] - w[1][2]).abs() <= level {
-                    self.surface.horizontal_excess_bound(
-                        w[0],
-                        w[1],
-                        self.inflated - band,
-                        self.op.path_error_mm,
-                        &mut work,
-                        cancel,
-                    )?
-                } else {
-                    // A chord that climbs: bounded over its whole length
-                    // against what supports the smaller ball at its middle
-                    // (`excess_bound`, as a line's own certificate is).
-                    // Where that support does not reach the chord's ends
-                    // (another facet under them) the chord is halved and
-                    // each half bounded against its own, as a line is
-                    // split: the chord is the same, only the proof is in
-                    // pieces.
-                    let mut pieces = vec![(w[0], w[1], 0u8)];
-                    let mut worst = Some(0f64);
-                    while let Some((a, b, depth)) = pieces.pop() {
-                        let middle = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
-                        let contact = self.surface.contact(
-                            middle,
-                            self.inflated - band,
-                            &mut work,
-                            cancel,
-                        )?;
-                        let bound = self
-                            .surface
-                            .excess_bound(a, b, contact, self.inflated - band)
-                            .filter(|e| *e <= self.op.path_error_mm);
-                        match bound {
-                            Some(e) => worst = worst.map(|w| w.max(e)),
-                            None if depth < 6 => {
-                                let m = [middle[0], middle[1], (a[2] + b[2]) / 2.];
-                                pieces.push((a, m, depth + 1));
-                                pieces.push((m, b, depth + 1));
-                            }
-                            None => {
-                                worst = None;
-                                break;
-                            }
-                        }
-                    }
-                    worst
-                };
-                let Some(excess) = excess.filter(|e| *e <= self.op.path_error_mm) else {
-                    certified = false;
-                    break;
-                };
-                maximum = maximum.max(excess);
-            }
-            if !certified {
+            let Some(maximum) = self.run_excess(vertices, band, level, &mut work, cancel)? else {
                 continue;
-            }
+            };
             let end = [
                 vertices[count - 1][0],
                 vertices[count - 1][1],
@@ -3392,6 +3319,238 @@ impl ParallelPlan {
         }
         self.report.work = work;
         Ok(None)
+    }
+
+    /// The proof of a fitted run (`fitted_cut`): every chord of it clear of
+    /// the part with the protected ball enlarged by `band`, and its excess
+    /// over the part bounded with the contact ball reduced by it. The most
+    /// excess of its chords, or None where a chord fails either.
+    fn run_excess(
+        &self,
+        vertices: &[Vec3],
+        band: f64,
+        level: f64,
+        work: &mut SurfaceWork,
+        cancel: &impl CancelSignal,
+    ) -> Result<Option<f64>, String> {
+        let mut maximum: f64 = 0.;
+        for w in vertices.windows(2) {
+            if !self
+                .surface
+                .segment_clear(w[0], w[1], self.protected + band, work, cancel)?
+            {
+                return Ok(None);
+            }
+            // On the machining base (beside the part, where the ball
+            // rests on the floor plane and on no face) there is no face
+            // to bound the chord against, and none is needed: the ball
+            // can go no lower than the base, so the smaller contact
+            // ball is the band below the chord and no more. (Without
+            // this no arc was fitted beside a part: half the chords of
+            // a spiral round a 60 x 50 mm block stayed lines, #40.)
+            let on_base = w[0][2].max(w[1][2]) <= self.op.floor_z_mm + self.inflated + level;
+            let excess = if on_base {
+                Some(band)
+            } else if (w[0][2] - w[1][2]).abs() <= level {
+                self.surface.horizontal_excess_bound(
+                    w[0],
+                    w[1],
+                    self.inflated - band,
+                    self.op.path_error_mm,
+                    work,
+                    cancel,
+                )?
+            } else {
+                // A chord that climbs: bounded over its whole length
+                // against what supports the smaller ball at its middle
+                // (`excess_bound`, as a line's own certificate is).
+                // Where that support does not reach the chord's ends
+                // (another facet under them) the chord is halved and
+                // each half bounded against its own, as a line is
+                // split: the chord is the same, only the proof is in
+                // pieces.
+                let mut pieces = vec![(w[0], w[1], 0u8)];
+                let mut worst = Some(0f64);
+                while let Some((a, b, depth)) = pieces.pop() {
+                    let middle = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
+                    let contact =
+                        self.surface
+                            .contact(middle, self.inflated - band, work, cancel)?;
+                    let bound = self
+                        .surface
+                        .excess_bound(a, b, contact, self.inflated - band)
+                        .filter(|e| *e <= self.op.path_error_mm);
+                    match bound {
+                        Some(e) => worst = worst.map(|w| w.max(e)),
+                        None if depth < 6 => {
+                            let m = [middle[0], middle[1], (a[2] + b[2]) / 2.];
+                            pieces.push((a, m, depth + 1));
+                            pieces.push((m, b, depth + 1));
+                        }
+                        None => {
+                            worst = None;
+                            break;
+                        }
+                    }
+                }
+                worst
+            };
+            let Some(excess) = excess.filter(|e| *e <= self.op.path_error_mm) else {
+                return Ok(None);
+            };
+            maximum = maximum.max(excess);
+        }
+        Ok(Some(maximum))
+    }
+
+    /// A row of an axis raster as arcs in its own vertical plane (#39): a
+    /// row over a cylinder, a fillet or a dome is circular arcs there (G18
+    /// for rows along X, G19 for rows along Y). The fit and the proof are
+    /// `fitted_cut`'s, in that plane: the circle through the run's first,
+    /// middle and last vertex, every vertex and chord within the band of
+    /// it, and every chord proven with the band added.
+    fn fitted_row_arc(
+        &mut self,
+        first: usize,
+        budget: f64,
+        level: f64,
+        cancel: &impl CancelSignal,
+    ) -> Result<Option<Motion>, String> {
+        let plane = if self.axis == 0 { Plane::Xz } else { Plane::Yz };
+        let [u, v, w] = plane.axes();
+        // The run stays in the row: where rows are joined into one pass
+        // (`link_within_mm`), up to the link to the next row.
+        let row = self.vertices[first][w];
+        let n = self.vertices[first..]
+            .iter()
+            .take(FITTED_RUN)
+            .take_while(|p| p[w] == row)
+            .count();
+        let mut work = self.report.work;
+        for count in [
+            n,
+            n.div_ceil(2),
+            n.div_ceil(4),
+            n.div_ceil(8),
+            n.div_ceil(16),
+        ] {
+            if count < 4 || budget <= 0. {
+                break;
+            }
+            let run: Vec<Vec3> = self.vertices[first..first + count].to_vec();
+            let flat: Vec<[f64; 2]> = run.iter().map(|p| [p[u], p[v]]).collect();
+            let Some((center, sweep, band)) = arc_band(&flat, budget) else {
+                continue;
+            };
+            let Some(maximum) = self.run_excess(&run, band, level, &mut work, cancel)? else {
+                continue;
+            };
+            let last = run[count - 1];
+            let end = [last[0], last[1], last[2] - self.tip_offset];
+            let mut centre = [0.; 3];
+            centre[u] = center[0];
+            centre[v] = center[1];
+            // The fit is of the ball's centres; the motion is the tip's.
+            centre[2] -= self.tip_offset;
+            centre[w] = self.position[w];
+            let curve = Curve::Arc {
+                start: self.position,
+                end,
+                center: centre,
+                plane,
+                sweep_rad: sweep,
+            };
+            let Ok(prepared) = curve.prepare(self.op.tolerance_mm) else {
+                continue;
+            };
+            let bounds = prepared.bounds();
+            if (0..2).any(|k| {
+                bounds.min[k] < self.spec.min_mm[k] - self.radius
+                    || bounds.max[k] > self.spec.max_mm[k] + self.radius
+            }) {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err("parallel planning cancelled".into());
+            }
+            let result = self.emit_curve(end, MoveKind::Cut, None, curve)?;
+            self.cursor = first + count - 1;
+            self.prepared_segment = None;
+            self.report.work = work;
+            self.report.max_certified_path_excess_mm = Some(
+                self.report
+                    .max_certified_path_excess_mm
+                    .unwrap_or(0.)
+                    .max(maximum),
+            );
+            self.report.fitted_arcs += 1;
+            return Ok(result);
+        }
+        self.report.work = work;
+        Ok(None)
+    }
+
+    /// With `fit_arcs`, a raster row is given the vertices an arc can be
+    /// fitted to before it is cut (#39). A row is otherwise two points,
+    /// split as it is cut wherever the path error needs it, and those splits
+    /// are not vertices: the fit never saw them. Here the row is taken at
+    /// points a cutter radius apart and each stretch is halved while the
+    /// ball's height at its middle is more than a quarter of the arc's band
+    /// off the chord's (down to a thirty-second of the radius, which is as
+    /// far as a wall is followed). Chords that fine fit inside an arc's
+    /// band; where no arc fits they are merged again as far as the path
+    /// error allows (`next_cut`), so a row over a flat is still one line.
+    fn row_vertices(&mut self, cancel: &impl CancelSignal) -> Result<(), String> {
+        if !(self.fine_chords() && self.op.pattern.is_raster() && self.op.pass_angle_deg.is_none())
+            || self.flat.is_some()
+        {
+            return Ok(());
+        }
+        let budget = (self.op.path_error_mm / 2.).min((self.inflated - self.protected) / 2.);
+        let (limit, shortest) = (budget / 4., self.radius / 32.);
+        let mut work = self.report.work;
+        let source = self.vertices.clone();
+        let mut dense = vec![source[0]];
+        for pair in source.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / self.radius)
+                .ceil()
+                .max(1.) as usize;
+            let mut from = a;
+            for k in 1..=n {
+                if cancel.is_cancelled() {
+                    return Err("parallel planning cancelled".into());
+                }
+                let to = if k == n {
+                    b
+                } else {
+                    let t = k as f64 / n as f64;
+                    let xy = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                    [xy[0], xy[1], self.contact_z(xy, &mut work, cancel)?]
+                };
+                let mut stack = vec![(from, to)];
+                while let Some((p, q)) = stack.pop() {
+                    let xy = [(p[0] + q[0]) / 2., (p[1] + q[1]) / 2.];
+                    let z = self.contact_z(xy, &mut work, cancel)?;
+                    let length = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    if (z - (p[2] + q[2]) / 2.).abs() > limit && length > shortest {
+                        let m = [xy[0], xy[1], z];
+                        stack.push((m, q));
+                        stack.push((p, m));
+                    } else {
+                        crate::resources::check_memory(
+                            dense.len() as u128 * 24,
+                            "raster row vertices",
+                        )?;
+                        dense.push(q);
+                    }
+                }
+                from = to;
+            }
+        }
+        self.vertices = dense;
+        self.report.work = work;
+        Ok(())
     }
 
     fn next_cut(&mut self, cancel: &impl CancelSignal) -> Result<Option<(Vec3, MoveKind)>, String> {

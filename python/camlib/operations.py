@@ -165,6 +165,10 @@ class Parallel:
     # or the high end with reverse) and returns at retract_z_mm with a rapid
     # link, for a consistent climb or conventional cut (docs/operations.md).
     one_way: bool = False
+    # Rows along X or Y are cut as arcs in their own vertical plane (G18/G19) where they are circular there: over a
+    # cylinder, a fillet, a dome (#39). Rows at a pass angle, and rows under slope, rest or machining limits, stay
+    # lines.
+    fit_arcs: bool = field(default=False, kw_only=True)
     slope_aware_stepover: bool = field(default=False, kw_only=True)
     # One more pass along the curves where the contact slope is slope_to_deg (#47): the boundary against what a
     # steeper-slope operation cuts, where the passes of both end. Needs slope_to_deg below 90.
@@ -227,7 +231,7 @@ class Parallel:
         ):
             if result.get(key, 0) is None:
                 result.pop(key)
-        for key in ('one_way', 'slope_aware_stepover', 'slope_boundary_pass'):
+        for key in ('one_way', 'slope_aware_stepover', 'slope_boundary_pass', 'fit_arcs'):
             if result[key] is False:
                 result.pop(key)
         _drop_default_slopes(result)

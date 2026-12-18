@@ -825,6 +825,30 @@ def _parallel():
     return _options(_roof())
 
 
+def _parallel_dome_arcs():
+    import camlib
+
+    # Rows over a dome as arcs in their own plane, joined at their ends (#39, #693).
+    part = _support("dome_floor")
+    config = _options(part.geodesic_job("boundary"))
+    (geodesic,) = config["operations"]
+    op = camlib.Parallel(
+        "finish",
+        config["tools"][0],
+        geodesic.surface,
+        part.BASE - 0.1,
+        0.5,
+        40,
+        entry=camlib.RampEntry(angle_deg=10, min_length_mm=1),
+        fit_arcs=True,
+        link_within_mm=1.0,
+        **CUT,
+        tool_number=1,
+        length_register=1,
+    )
+    return dict(config, operations=(op,))
+
+
 def _parallel_linked():
     # The same rows joined at their ends by a cut along the part instead of a retract and a new entry (#693).
     config = _options(_roof())
@@ -1761,6 +1785,13 @@ WORKLOADS = (
         {"finish-roof": ("Parallel", 693)},
         _parallel_linked,
         _roof_target,
+    ),
+    Workload(
+        "parallel-dome-arcs",
+        "mill",
+        "Parallel finishing of a dome and its floor, rows as arcs in their plane and linked",
+        {"finish": ("Parallel", 39)},
+        _parallel_dome_arcs,
     ),
     Workload(
         "spiral", "mill", "Spiral finishing of a roof", {"spiral": ("Spiral", 40)}, _pattern("spiral"), _roof_target

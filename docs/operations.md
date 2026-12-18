@@ -2307,7 +2307,22 @@ dome meshed to 0.01 mm: 247 helices, and 5,651 of its 8,542 lines left);
 give curved faces a mesh as fine as the arc's band if helices are wanted. And
 the controller: a helix whose climb is under the post's output resolution is
 refused at posting ("helix pitch collapses at output precision"), which is
-why this is its own option. The report gives `fitted_helices`. To retain
+why this is its own option. The report gives `fitted_helices`.
+
+On `Parallel`, `fit_arcs=True` fits the rows of an axis raster in their own
+vertical plane (#39): a row along X over a dome, a fillet or a cylinder is
+arcs in the XZ plane (G18), a row along Y in YZ (G19). A row is otherwise
+two points, split as it is cut wherever the path error needs it; with the
+option it is first given the vertices an arc needs (points a cutter radius
+apart, each stretch halved while the ball's height at its middle is more
+than a quarter of the arc's band off the chord), and the fit and the proof
+are then the same as for the other patterns, in the row's plane. Where no
+arc fits the chords are merged again as far as the path error allows, so a
+row over a flat is still one line. Measured on a 60 x 50 mm block with a
+20 mm dome, 0.5 mm stepover: 9,365 chords to 547 arcs and 1,847 lines, the
+dome left as the lines left it (within 0.006 mm); posted, each arc is one
+`G2`/`G3` block in G18. Rows at `pass_angle_deg` lie in no machine plane and
+stay lines, as do rows under slope, rest or machining limits. To retain
 G2/G3 where the machine and post precision allow it, use
 `LoweringOptions(native_arcs=True)`. Existing stock, machine and
 decoded-program verification still apply to the posted output.
