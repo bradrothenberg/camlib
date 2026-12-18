@@ -152,6 +152,62 @@ class PocketsAndFacingTest(unittest.TestCase):
         )  # fmt: skip
         self.check(op)
 
+    def test_rest_pocket(self):
+        """The 4 mm cutter clears the pocket; a 2 mm one cuts what it could not reach. Neither is ever in a wall
+        or the island, and every point the small cutter can reach is under one of them at the floor."""
+        from camlib.operations import RestPocket
+
+        big, small = end_mill(self.R), end_mill(1.0)
+        small = ToolAssembly("small", small.cutter, stickout_mm=30, gauge_length_mm=60, holders=small.holders)
+        common = dict(top_z_mm=self.TOP, floor_z_mm=self.FLOOR, stepdown_mm=1.5, clearance_z_mm=10)
+        cutting = {k: v for k, v in CUT.items() if k not in ("tool_number", "length_register")}
+        rough = Pocket(
+            "rough", big, self.region(), stepover_mm=1.5, **common, **cutting, tool_number=1, length_register=1
+        )
+        rest = RestPocket(
+            "rest", small, self.region(), stepover_mm=0.75, **common, **cutting, tool_number=2, length_register=2
+        )
+        moves, current = {"rough": [], "rest": []}, None
+        stock = StockSpec(min_mm=(0, 0, 0), max_mm=(48, 32, self.TOP), cell_size_mm=0.25)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with Simulation(
+                stock=stock, tools=(big, small), operations=(rough, rest), revision="1", initial_position_mm=(0, 0, 10)
+            ) as sim:
+                for update in sim.run_operations():
+                    if isinstance(update, OperationUpdate):
+                        current = update.operation
+                    elif isinstance(update, Update):
+                        moves[current].append(update.motion)
+                self.assertTrue(sim.state.finished)
+        floors = {}
+        for name, radius in (("rough", self.R), ("rest", 1.0)):
+            points = np.array([p for m in moves[name] if m["kind"] != "rapid" for p in along(m, 0.1)])
+            self.assertGreaterEqual(float(points[:, 2].min()), self.FLOOR - 1e-9)
+            below = points[points[:, 2] < self.TOP - 1e-6]
+            # (`margin` is for the large cutter: the small one has a millimetre more room.)
+            self.assertGreater(min(self.margin(p) for p in below) + self.R - radius, -1e-6, name)
+            floors[name] = points[np.abs(points[:, 2] - self.FLOOR) < 1e-6][:, :2]
+        self.assertGreater(len(floors["rest"]), 100)
+        grid = [
+            (x, y)
+            for x in np.arange(self.X0 + 0.125, self.X1, 0.25)
+            for y in np.arange(self.Y0 + 0.125, self.Y1, 0.25)
+            if math.hypot(x - self.ISLAND[0], y - self.ISLAND[1]) > self.ISLAND[2]
+        ]
+        fits = [
+            (x, y)
+            for x in np.arange(self.X0 + 1, self.X1 - 1 + 1e-9, 0.125)
+            for y in np.arange(self.Y0 + 1, self.Y1 - 1 + 1e-9, 0.125)
+            if self.margin((x, y)) + self.R - 1.0 >= 0
+        ]
+        reachable = np.array(grid)[nearest(fits, grid) <= 1.0 - 0.1]
+        by_big = nearest(floors["rough"], reachable) - self.R
+        by_small = nearest(floors["rest"], reachable) - 1.0
+        # The large cutter alone leaves the corners; the two together leave nothing.
+        self.assertGreater(int((by_big > 0.06).sum()), 20)
+        self.assertLess(float(np.minimum(by_big, by_small).max()), 0.06)
+
     def test_facing(self):
         op = Facing("op", end_mill(self.R), floor_z_mm=5.0, stepdown_mm=1.0, stepover_mm=1.5, clearance_z_mm=10, **CUT)
         stock = StockSpec(min_mm=(0, 0, 0), max_mm=(48, 32, self.TOP), cell_size_mm=0.5)
