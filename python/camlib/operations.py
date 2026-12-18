@@ -357,10 +357,11 @@ def steep_and_shallow(
 
 @dataclass(frozen=True)
 class Scallop:
-    """Ball-end scallop (constant stepover) finishing: offsets of the stock
-    outline measured along the surface, ``stepover_mm`` apart, so the
-    stepover stays about constant on steep and shallow areas. Every chord is
-    lifted onto the surface and checked like Parallel."""
+    """Ball-end scallop (constant stepover) finishing: offsets of the
+    surface's boundary measured along the part, ``stepover_mm`` apart on the
+    part itself, on steep and shallow areas alike (the exact planner of
+    Geodesic from the boundary, with a cutting sense). Only the surface is
+    cut. Every chord is lifted onto the surface and checked like Parallel."""
 
     id: str
     tool: object
