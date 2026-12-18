@@ -502,6 +502,210 @@ pub(crate) fn creases(
     Ok((chains, made))
 }
 
+/// A contact slope that changes by more than this (radians) across a
+/// located crossing is a jump of the ball from one face to another, not a
+/// place where the slope passes through the threshold.
+const SLOPE_JUMP: f64 = 0.1;
+/// Faces whose slopes are farther than this (radians) from the threshold
+/// either side of a crossing make it a sharp edge the ball rolls over (a
+/// mesh's own facets meet at less).
+const SLOPE_EDGE: f64 = 0.3;
+
+/// The curves (XY) over `lo..hi` on which the ball's contact slope is
+/// `threshold` (radians from flat): the boundary between the steep and the
+/// shallow part of a surface (#47).
+///
+/// Found as creases are: on a sample grid `spacing` apart, an edge whose
+/// ends are on either side of the threshold is bisected to `locate`, and
+/// the crossings are linked cell by cell. Where the slope jumps across the
+/// crossing (the ball goes from one face to another: a crease, the foot of
+/// a wall, the part's edge on the machining base) there is no such curve:
+/// passes on both sides end at the jump itself. Nor where the ball rolls
+/// over a sharp convex edge, its contact standing on the edge.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn slope_curves(
+    surface: &PreparedSurface,
+    lo: [f64; 2],
+    hi: [f64; 2],
+    spacing: f64,
+    radius: f64,
+    threshold: f64,
+    locate: f64,
+    work: &mut SurfaceWork,
+    cancel: &impl CancelSignal,
+) -> Result<Chains, String> {
+    let nx = ((hi[0] - lo[0]) / spacing).ceil().max(1.) as usize + 1;
+    let ny = ((hi[1] - lo[1]) / spacing).ceil().max(1.) as usize + 1;
+    crate::resources::check_memory((nx * ny) as u128 * 8, "slope boundary sample grid")?;
+    let at = |i: usize, j: usize| {
+        [
+            lo[0] + (hi[0] - lo[0]) * i as f64 / (nx - 1) as f64,
+            lo[1] + (hi[1] - lo[1]) * j as f64 / (ny - 1) as f64,
+        ]
+    };
+    // The contact slope at a point.
+    let slope = |xy: [f64; 2], work: &mut SurfaceWork| -> Result<f64, String> {
+        Ok(surface
+            .contact(xy, radius, work, cancel)?
+            .contact_angle(radius))
+    };
+    // Where the slope passes through the threshold between `a` and `b`
+    // (slopes `va`, `vb`, on either side of it), or None at a jump.
+    let cross = |a: [f64; 2],
+                 b: [f64; 2],
+                 va: f64,
+                 vb: f64,
+                 work: &mut SurfaceWork|
+     -> Result<Option<[f64; 2]>, String> {
+        if (va > threshold) == (vb > threshold) {
+            return Ok(None);
+        }
+        let (mut p, mut q, mut vp, mut vq) = (a, b, va, vb);
+        while (q[0] - p[0]).hypot(q[1] - p[1]) > locate {
+            let x = [(p[0] + q[0]) / 2., (p[1] + q[1]) / 2.];
+            let v = slope(x, work)?;
+            if (v > threshold) == (va > threshold) {
+                (p, vp) = (x, v);
+            } else {
+                (q, vq) = (x, v);
+            }
+        }
+        if (vp - vq).abs() > SLOPE_JUMP {
+            return Ok(None);
+        }
+        let x = [(p[0] + q[0]) / 2., (p[1] + q[1]) / 2.];
+        // Rolling over a sharp convex edge the ball's slope also passes
+        // through the threshold, with its contact on the edge: nothing
+        // there for a pass to cut. On a surface the ball rests on a face
+        // close by on either side (a mesh's own facets, a little shallower
+        // and a little steeper than the threshold); about an edge it comes
+        // to faces whose slopes are not near the threshold, or to none. So,
+        // up and down the slope from the crossing, the first face the ball
+        // rests on within half its radius must be within `SLOPE_EDGE` of
+        // the threshold.
+        let here = sample(surface, x, radius, work, cancel)?;
+        let level = here.n[0].hypot(here.n[1]);
+        if level > 0. {
+            for side in [-1., 1.] {
+                let mut near = false;
+                for k in 1..=8 {
+                    let reach = side * radius / 16. * k as f64;
+                    let at = [
+                        x[0] + reach * here.n[0] / level,
+                        x[1] + reach * here.n[1] / level,
+                    ];
+                    let contact = surface.contact(at, radius, work, cancel)?;
+                    if contact.on_face() {
+                        near = (contact.contact_angle(radius) - threshold).abs() <= SLOPE_EDGE;
+                        break;
+                    }
+                }
+                if !near {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(x))
+    };
+    let mut grid = Vec::with_capacity(nx * ny);
+    for j in 0..ny {
+        if cancel.is_cancelled() {
+            return Err("slope boundary detection cancelled".into());
+        }
+        for i in 0..nx {
+            grid.push(slope(at(i, j), work)?);
+        }
+    }
+    let mut crossings: HashMap<(usize, bool), [f64; 2]> = HashMap::new();
+    for j in 0..ny {
+        if cancel.is_cancelled() {
+            return Err("slope boundary detection cancelled".into());
+        }
+        for i in 0..nx {
+            let k = j * nx + i;
+            if i + 1 < nx
+                && let Some(x) = cross(at(i, j), at(i + 1, j), grid[k], grid[k + 1], work)?
+            {
+                crossings.insert((k, true), x);
+            }
+            if j + 1 < ny
+                && let Some(x) = cross(at(i, j), at(i, j + 1), grid[k], grid[k + nx], work)?
+            {
+                crossings.insert((k, false), x);
+            }
+        }
+    }
+    // On a triangle mesh the contact slope changes facet by facet, so the
+    // curve through the crossings wanders by a facet's width about the
+    // curve of the surface the facets stand for (measured on a 20 mm dome
+    // meshed to 0.01 mm: 0.2 mm either way, and 0.2 mm up and down). A pass
+    // along it has to cover the ends of the passes either side, which end
+    // on the same wandering line; it need not wander with it. So each chain
+    // is taken at points half a `spacing` apart along it, each the mean of
+    // the chain over a ball radius centred on it (less next to an open
+    // chain's ends, the same on both sides, so the ends stay).
+    let mut chains = link(&crossings, nx, ny);
+    for chain in &mut chains {
+        if cancel.is_cancelled() {
+            return Err("slope boundary detection cancelled".into());
+        }
+        let closed = chain.len() > 2 && chain.first() == chain.last();
+        let length: f64 = chain
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        let n = ((length / (spacing / 2.)).ceil() as usize).max(2);
+        // Evenly spaced along the chain (a closed chain's last point is its
+        // first again and is left off).
+        let count = if closed { n } else { n + 1 };
+        let mut even = Vec::with_capacity(count);
+        let (mut i, mut acc) = (0, 0.);
+        for k in 0..count {
+            let target = length * k as f64 / n as f64;
+            while i + 2 < chain.len() {
+                let seg = (chain[i + 1][0] - chain[i][0]).hypot(chain[i + 1][1] - chain[i][1]);
+                if acc + seg >= target {
+                    break;
+                }
+                acc += seg;
+                i += 1;
+            }
+            let seg = (chain[i + 1][0] - chain[i][0]).hypot(chain[i + 1][1] - chain[i][1]);
+            let t = if seg > 0. {
+                ((target - acc) / seg).clamp(0., 1.)
+            } else {
+                0.
+            };
+            even.push([
+                chain[i][0] + t * (chain[i + 1][0] - chain[i][0]),
+                chain[i][1] + t * (chain[i + 1][1] - chain[i][1]),
+            ]);
+        }
+        let half = ((radius / 2.) / (length / n as f64)).round() as usize;
+        let mut smooth: Vec<[f64; 2]> = (0..count)
+            .map(|k| {
+                let w = if closed {
+                    half.min((count - 1) / 2)
+                } else {
+                    half.min(k).min(count - 1 - k)
+                };
+                let mut sum = [0f64; 2];
+                for j in 0..=2 * w {
+                    let at = (k + count + j - w) % count;
+                    sum[0] += even[at][0];
+                    sum[1] += even[at][1];
+                }
+                [sum[0] / (2 * w + 1) as f64, sum[1] / (2 * w + 1) as f64]
+            })
+            .collect();
+        if closed {
+            smooth.push(smooth[0]);
+        }
+        *chain = smooth;
+    }
+    Ok(chains)
+}
+
 /// Link grid-edge crossings, keyed (node index, horizontal edge?), cell by
 /// cell (marching squares) into polylines: open chains first, then loops.
 pub(super) fn link(
@@ -791,6 +995,85 @@ mod tests {
         assert_eq!(turned[1][0], [11., 1.]);
         assert_eq!(turned[1].first(), turned[1].last());
         assert_eq!(turned[1].len(), 5);
+    }
+
+    #[test]
+    fn slope_curves_run_where_a_surface_passes_the_threshold_and_not_round_edges() {
+        let cancel = AtomicBool::new(false);
+        // The boss has floors, walls and a top, and edges between them: the
+        // ball's slope passes 45 degrees rolling over every top edge, and
+        // jumps at the walls' feet. No curve.
+        let surface = boss().prepare(0., 1e-5, &cancel).unwrap();
+        let mut work = SurfaceWork::default();
+        let found = slope_curves(
+            &surface,
+            [0., 0.],
+            [24., 16.],
+            0.5,
+            2.,
+            45f64.to_radians(),
+            0.001,
+            &mut work,
+            &cancel,
+        )
+        .unwrap();
+        assert!(found.is_empty(), "{found:?}");
+        // A ridge along Y: half a cylinder of radius 10 about (12, y, 0),
+        // in facets 2 degrees wide, from Y 0 to 20. A ball of radius 2
+        // touches it at 30 degrees with its centre (10 + 2) sin 30 = 6 mm
+        // either side of the axis.
+        let mut triangles = vec![];
+        for k in 0..90 {
+            let at = |i: i32| {
+                let a = (2. * i as f64 - 90.).to_radians();
+                [12. + 10. * a.sin(), 10. * a.cos()]
+            };
+            let (p, q) = (at(k), at(k + 1));
+            triangles.push([[p[0], 0., p[1]], [q[0], 0., q[1]], [q[0], 20., q[1]]]);
+            triangles.push([[p[0], 0., p[1]], [q[0], 20., q[1]], [p[0], 20., p[1]]]);
+        }
+        let mesh = SurfaceMesh {
+            version: 1,
+            units: "mm".into(),
+            triangles: std::sync::Arc::new(triangles),
+            surface_error_mm: 0.,
+            source: serde_json::Value::Null,
+        };
+        let surface = mesh.prepare(-1., 1e-5, &cancel).unwrap();
+        let mut found = slope_curves(
+            &surface,
+            [-2., -2.],
+            [26., 22.],
+            0.5,
+            2.,
+            30f64.to_radians(),
+            0.001,
+            &mut work,
+            &cancel,
+        )
+        .unwrap();
+        found.sort_by(|a, b| a[0][0].total_cmp(&b[0][0]));
+        assert_eq!(found.len(), 2, "{found:?}");
+        for (chain, x) in found.iter().zip([6., 18.]) {
+            // On the facets the slope steps 2 degrees at a time, so the
+            // line is within a facet's width (0.35 mm, 0.42 for the ball's
+            // centre) of where the cylinder's slope is 30 degrees.
+            for p in chain {
+                assert!((p[0] - x).abs() < 0.45, "{p:?}");
+                assert!(p[1] > -0.5 && p[1] < 20.5, "{p:?}");
+            }
+            let ys: Vec<f64> = chain.iter().map(|p| p[1]).collect();
+            let (low, high) = (
+                ys.iter().copied().fold(f64::INFINITY, f64::min),
+                ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            );
+            assert!(low < 1.5 && high > 18.5, "{low} {high}");
+            // Smoothed: a straight line.
+            let xs: Vec<f64> = chain.iter().map(|p| p[0]).collect();
+            let spread = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - xs.iter().copied().fold(f64::INFINITY, f64::min);
+            assert!(spread < 0.05, "{spread}");
+        }
     }
 
     #[test]

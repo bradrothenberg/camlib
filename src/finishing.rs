@@ -442,6 +442,13 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     pub slope_from_deg: f64,
     #[serde(default = "ninety", skip_serializing_if = "is_ninety")]
     pub slope_to_deg: f64,
+    /// One more pass along the curves where the contact slope is
+    /// `slope_to_deg`: the boundary of what this operation cuts against
+    /// what a steeper-slope operation cuts (#47). The passes of both end on
+    /// that boundary, each wherever its own pattern meets it, and without
+    /// this pass the surface between their ends is cut by neither.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub slope_boundary_pass: bool,
     /// Rest finishing: cut only where the current stock still stands more
     /// than this above the target (plus stock to leave), within the tool's
     /// reach. Needs the stock of the preceding operations.
@@ -1028,6 +1035,7 @@ impl<G> ParallelOperation<G> {
             pattern: self.pattern,
             slope_from_deg: self.slope_from_deg,
             slope_to_deg: self.slope_to_deg,
+            slope_boundary_pass: self.slope_boundary_pass,
             rest_threshold_mm: self.rest_threshold_mm,
             stock_to_leave_mm: self.stock_to_leave_mm,
             axial_stock_to_leave_mm: self.axial_stock_to_leave_mm,
@@ -1082,6 +1090,10 @@ pub struct ParallelReport {
     pub pencil_points_added: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pencil_unrefined_chords: Option<usize>,
+    /// With `slope_boundary_pass` (#47): the passes along the curves where
+    /// the contact slope is `slope_to_deg`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slope_boundary_passes: Option<usize>,
     /// Radial with `max_stepover_mm` (#41): the shorter spokes added between
     /// those of the angular step, and the most the angle between two was
     /// halved. `row_pitch_mm` is then the bound itself.
@@ -1701,6 +1713,13 @@ impl ParallelPlan {
             return Err("surface target exceeds initial stock top".into());
         }
         let mut limits = slope_limits("parallel finishing", op.slope_from_deg, op.slope_to_deg)?;
+        if op.slope_boundary_pass
+            && !limits.is_some_and(|(_, hi)| hi < std::f64::consts::FRAC_PI_2 - 1e-9)
+        {
+            return Err(
+                "slope_boundary_pass needs slope_to_deg below 90: it runs along the curve where the slope is slope_to_deg".into(),
+            );
+        }
         let (mut passes, spoke_pitch, spokes, spiral_least_pitch, morphed) =
             Self::passes(&op, mesh, &surface, spec, radius, cancel)?;
         let axis = if op.axis == TraverseAxis::X { 0 } else { 1 };
@@ -2106,6 +2125,7 @@ impl ParallelPlan {
             }
         }
         let mut skipped = [Skipped::default(); 3];
+        let mut boundary_passes = None;
         let rows = if limited {
             let spacing = if op.stepover_mm > 0. {
                 (op.stepover_mm / 2.).min(radius / 4.)
@@ -2138,8 +2158,8 @@ impl ParallelPlan {
             const REST: usize = 0;
             const SLOPE: usize = 1;
             const LIMITS: usize = 2;
-            let found;
-            (passes, found) = filter_runs_by::<3>(passes, spacing, |p| {
+            // (`slope`: false for the passes along the slope limit itself.)
+            let mut check = |p: [f64; 2], slope: bool| -> Result<Option<usize>, String> {
                 if let Some(f) = &flat {
                     let tip = f.tip(p);
                     if let (Some(map), Some(threshold)) = (&rest, op.rest_threshold_mm)
@@ -2158,7 +2178,7 @@ impl ParallelPlan {
                 {
                     return Ok(Some(REST));
                 }
-                if let Some((lo, hi)) = limits {
+                if let (Some((lo, hi)), true) = (limits, slope) {
                     let angle = here.contact_angle(inflated);
                     if angle < lo - guard_angle || angle > hi + guard_angle {
                         return Ok(Some(SLOPE));
@@ -2174,8 +2194,37 @@ impl ParallelPlan {
                     return Ok(Some(LIMITS));
                 }
                 Ok(None)
-            })?;
+            };
+            let found;
+            (passes, found) = filter_runs_by::<3>(passes, spacing, |p| check(p, true))?;
             skipped = found;
+            if op.slope_boundary_pass {
+                let hi = limits.map_or(std::f64::consts::FRAC_PI_2, |(_, hi)| hi);
+                // The curves where the contact slope is the limit, cut
+                // after the pattern's passes; the rest threshold and the
+                // machining limits apply to them as to any pass.
+                let lo_xy = [spec.min_mm[0] - radius, spec.min_mm[1] - radius];
+                let hi_xy = [spec.max_mm[0] + radius, spec.max_mm[1] + radius];
+                let mut work = SurfaceWork::default();
+                let curves = pencil::order(pencil::slope_curves(
+                    &surface,
+                    lo_xy,
+                    hi_xy,
+                    (radius / 4.).min((8. * radius * op.path_error_mm).sqrt()),
+                    inflated,
+                    hi,
+                    op.path_error_mm,
+                    &mut work,
+                    cancel,
+                )?);
+                let (kept, left) = filter_runs_by::<3>(curves, spacing, |p| check(p, false))?;
+                for (total, more) in skipped.iter_mut().zip(left) {
+                    total.length_mm += more.length_mm;
+                    total.stretches += more.stretches;
+                }
+                boundary_passes = Some(kept.len());
+                passes.extend(kept);
+            }
             if passes.is_empty() && rest.is_some() {
                 return Err(
                     "rest finishing selected no resolvable strokes above the threshold; completion remains unproven"
@@ -2252,6 +2301,7 @@ impl ParallelPlan {
             morph_left_out: morphed.filter(|m| m.left_out > 0).map(|m| m.left_out),
             pencil_points_added: pencil_refined.map(|r| r.added),
             pencil_unrefined_chords: pencil_refined.map(|r| r.unrefined),
+            slope_boundary_passes: boundary_passes,
             radial_spokes_added: spokes.map(|s| s.added),
             radial_halvings: spokes.map(|s| s.halvings),
             scallop_height_mm: scallop.map(|(h, _)| h),

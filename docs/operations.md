@@ -3098,9 +3098,39 @@ with the declared overlap.
 
 `camlib.steep_and_shallow(id, tool, surface, floor_z_mm, clearance_z_mm,
 top_z_mm=, bottom_z_mm=, stepdown_mm=, stepover_mm=, threshold_deg=45,
-overlap_deg=5, shallow="parallel")` returns the two operations of the usual
-steep-and-shallow strategy: waterline above `threshold_deg − overlap_deg` and
-parallel (or spiral, with `center_mm`) below `threshold_deg + overlap_deg`.
+overlap_deg=None, shallow="parallel")` returns the two operations of the usual
+steep-and-shallow strategy: waterline where the surface is steeper than
+`threshold_deg` and parallel (or spiral, with `center_mm`) where it is
+shallower.
+
+The two meet on the curve where the ball's contact slope is `threshold_deg`
+(#47). Each operation's passes end on that curve wherever its own pattern
+meets it, so between their ends the surface would be cut by neither. With
+`overlap_deg=None` (the default) the shallow operation cuts one more pass
+along the curve itself (`slope_boundary_pass=True` on `Parallel` and
+`Spiral`, with `slope_to_deg` below 90; the report gives
+`slope_boundary_passes`), cut after its other passes and subject to the rest
+threshold and machining limits like them. No band is cut twice. Measured on
+a dome whose slope runs from 0 to 51 degrees, 6 mm ball, 0.5 mm steps,
+threshold 30, as the distance from the part to the ball at its nearest
+(0.0125 mm of it is the planning margin):
+
+| | Left at 28 to 32 degrees | Left either side | Cut by both | Cutting |
+|---|---:|---:|---|---:|
+| `overlap_deg=5` | 0.023 | 0.022 to 0.026 | all of 25 to 35 degrees | 8,570 mm |
+| `overlap_deg=0` | 0.040 | 0.022 to 0.026 | nothing | 8,020 mm |
+| `overlap_deg=None` | 0.028 | 0.022 to 0.026 | nothing but the pass | 8,100 mm |
+
+The curve is found on the surface mesh, where the slope changes facet by
+facet, so the line where it is exactly the threshold wanders by a facet's
+width; the pass is that line smoothed over a ball radius. There is no such
+pass where the slope jumps (a crease, the foot of a wall, the part's edge)
+or where the ball only rolls over a sharp convex edge: the passes of both
+operations end at those themselves.
+
+A number for `overlap_deg` gives the earlier behaviour: waterline above
+`threshold_deg − overlap_deg`, the shallow passes below `threshold_deg +
+overlap_deg`, the band between cut by both, and no pass along the boundary.
 
 With a ball-end tool assembly and parallel passes, opt into shared spacing
 with `transition_scallop_mm=`. This caps the authored waterline stepdown and
@@ -3108,8 +3138,9 @@ parallel stepover using the same ball sagitta. Waterline still adds its usual
 slope sublevels and parallel uses slope-aware spacing. The value must be
 positive and less than the radius. It is a spacing input. Actual cusp height
 also depends on the surface curvature, the handoff between the two sets of
-passes and the material left by the posted program. The authored overlap
-remains in effect. Check the posted result before tightening it.
+passes and the material left by the posted program. The authored overlap,
+or the pass along the boundary when there is none, remains in effect. Check
+the posted result before tightening it.
 
 ## Waterline finishing: `Waterline`
 

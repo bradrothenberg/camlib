@@ -401,6 +401,11 @@ impl Contact {
     pub fn on_base(&self) -> bool {
         matches!(self.support, Support::Base)
     }
+    /// The ball rests on a face of the part (not on an edge or a vertex,
+    /// nor on the machining base).
+    pub fn on_face(&self) -> bool {
+        matches!(self.support, Support::Face { .. })
+    }
     /// Unit contact normal (from the contact point to the ball center).
     pub fn contact_normal(&self, xy: [f64; 2], radius: f64) -> [f64; 3] {
         match self.support {

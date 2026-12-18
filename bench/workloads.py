@@ -965,6 +965,33 @@ def _geodesic_dome_floor(seed):
     return build
 
 
+def _steep_and_shallow_dome():
+    import camlib
+
+    # A dome whose slope runs from 0 to 51 degrees: waterline where it is steeper than 30, parallel where it is
+    # shallower, meeting on the curve where it is 30 with one pass along it and no band cut twice (#47).
+    part = _support("dome_floor")
+    config = _options(part.geodesic_job("boundary"))
+    (geodesic,) = config["operations"]
+    steep, shallow = camlib.steep_and_shallow(
+        "finish",
+        config["tools"][0],
+        geodesic.surface,
+        part.BASE - 0.1,
+        40,
+        top_z_mm=part.BASE + part.CAP,
+        bottom_z_mm=part.BASE,
+        stepdown_mm=0.5,
+        stepover_mm=0.5,
+        threshold_deg=30,
+        entry=camlib.RampEntry(angle_deg=10, min_length_mm=1),
+        **CUT,
+        tool_number=1,
+        length_register=1,
+    )
+    return dict(config, operations=(steep, shallow))
+
+
 def _waterline_contained():
     # A bore finished under a containment on a 150 x 100 mm plate with a spherical recess (#669).
     return _options(_support("plate_window").contained_waterline_job())
@@ -1821,6 +1848,13 @@ WORKLOADS = (
         {"finish-steep": ("Steep-and-shallow", 47), "finish-shallow": ("Steep-and-shallow", 47)},
         _steep_and_shallow,
         _roof_target,
+    ),
+    Workload(
+        "steep-and-shallow-dome",
+        "mill",
+        "Steep-and-shallow finishing of a dome, the two meeting on the 30 degree curve",
+        {"finish-steep": ("Steep-and-shallow", 47), "finish-shallow": ("Steep-and-shallow", 47)},
+        _steep_and_shallow_dome,
     ),
     Workload(
         "facing-large",

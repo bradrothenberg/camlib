@@ -165,6 +165,9 @@ class Parallel:
     # link, for a consistent climb or conventional cut (docs/operations.md).
     one_way: bool = False
     slope_aware_stepover: bool = field(default=False, kw_only=True)
+    # One more pass along the curves where the contact slope is slope_to_deg (#47): the boundary against what a
+    # steeper-slope operation cuts, where the passes of both end. Needs slope_to_deg below 90.
+    slope_boundary_pass: bool = field(default=False, kw_only=True)
     # How a row is entered where live stock stands above its entry:
     # RampEntry(angle_deg, ...), a ramp down the row line. None: no stock
     # stands above the entries, and one that does is refused.
@@ -217,7 +220,7 @@ class Parallel:
         ):
             if result.get(key, 0) is None:
                 result.pop(key)
-        for key in ('one_way', 'slope_aware_stepover'):
+        for key in ('one_way', 'slope_aware_stepover', 'slope_boundary_pass'):
             if result[key] is False:
                 result.pop(key)
         _drop_default_slopes(result)
@@ -251,8 +254,9 @@ def _pattern_dict(op, kind, pattern_fields):
         pattern.pop("outer_radius_mm")
     if pattern.get("max_stepover_mm", 0) is None:
         pattern.pop("max_stepover_mm")
-    if result.get("slope_aware_stepover") is False:
-        result.pop("slope_aware_stepover")
+    for key in ("slope_aware_stepover", "slope_boundary_pass"):
+        if result.get(key) is False:
+            result.pop(key)
     result.update(
         kind="parallel",
         pattern={"kind": kind, **pattern},
@@ -301,7 +305,7 @@ def steep_and_shallow(
     stepdown_mm,
     stepover_mm,
     threshold_deg=45,
-    overlap_deg=5,
+    overlap_deg=None,
     shallow="parallel",
     center_mm=None,
     transition_scallop_mm=None,
@@ -313,7 +317,17 @@ def steep_and_shallow(
     ``overlap_deg``. Returns the two operations (steep first) to add to a
     setup; both use ``common`` settings (feeds, allowances, heights, tool
     numbers). A transition scallop sets a shared ball-end spacing limit for
-    waterline and slope-aware parallel passes."""
+    waterline and slope-aware parallel passes.
+
+    ``overlap_deg=None`` (the default, #47): no overlap. The two operations
+    meet on the curve where the slope is ``threshold_deg`` and the shallow
+    one cuts one pass along it (``slope_boundary_pass``), so no band is cut
+    twice and nothing is left between the ends of the two operations'
+    passes. A number keeps a band that many degrees either side of the
+    threshold that both operations cut, and no pass along the boundary."""
+    boundary_pass = overlap_deg is None
+    if boundary_pass:
+        overlap_deg = 0
     if not 0 < threshold_deg < 90 or not 0 <= overlap_deg < min(threshold_deg, 90 - threshold_deg):
         raise ValueError(
             f"threshold_deg {threshold_deg} must be within (0, 90) and overlap_deg "
@@ -358,7 +372,11 @@ def steep_and_shallow(
         raise ValueError("shallow must be 'parallel' or 'spiral'")
     keys = set(cls.__dataclass_fields__)
     flat = cls(
-        *args, slope_to_deg=threshold_deg + overlap_deg, **{k: v for k, v in common.items() if k in keys}, **extra
+        *args,
+        slope_to_deg=threshold_deg + overlap_deg,
+        slope_boundary_pass=boundary_pass,
+        **{k: v for k, v in common.items() if k in keys},
+        **extra,
     )
     return steep, flat
 
@@ -659,6 +677,9 @@ class Spiral:
     # Turns no farther apart than stepover_mm measured along the surface (#40): the pitch is made tighter where the
     # surface slopes along the spiral's radius, so the scallop is even on a dome. False: stepover_mm apart in plan.
     slope_aware_stepover: bool = field(default=False, kw_only=True)
+    # One more pass along the curves where the contact slope is slope_to_deg (#47): the boundary against what a
+    # steeper-slope operation cuts, where the passes of both end. Needs slope_to_deg below 90.
+    slope_boundary_pass: bool = field(default=False, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(

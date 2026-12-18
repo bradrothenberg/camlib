@@ -113,8 +113,10 @@ class FinishingTransitionTest(unittest.TestCase):
         # Start with the same physical pitch as the candidate and the
         # original angular overlap. The control sets the two steps explicitly.
         settings = (
-            dict(stepdown_mm=spacing, stepover_mm=spacing, slope_aware_stepover=True),
+            dict(stepdown_mm=spacing, stepover_mm=spacing, slope_aware_stepover=True, overlap_deg=5),
             dict(transition_scallop_mm=cusp, overlap_deg=1.5),
+            # No overlap, and a pass along the boundary (the default since #47).
+            dict(transition_scallop_mm=cusp),
         )
         for options in settings:
             operations = _operation(tool, surface, top, **options)
@@ -152,8 +154,14 @@ class FinishingTransitionTest(unittest.TestCase):
             twice = int(np.count_nonzero((distances <= 0.03).all(axis=0)))
             self.assertGreaterEqual(ridge.min(), -0.001)
             measurements.append((float(ridge.max()), twice, total_feed))
-        baseline, matched = measurements
-        print("Posted transition ridge, twice-covered samples, feed length:", baseline, matched)
+        baseline, matched, boundary = measurements
+        print("Posted transition ridge, twice-covered samples, feed length:", baseline, matched, boundary)
         self.assertLessEqual(baseline[0], 0.03)
         self.assertLessEqual(matched[0], 0.03)
         self.assertLess(matched[1], baseline[1])
+        # The ridge within the same bound with fewer samples covered twice still (those the pass along the boundary
+        # itself covers), and less cutting than the 5 degree overlap (6 mm more than the 1.5 degree one: the pass).
+        self.assertLessEqual(boundary[0], 0.03)
+        self.assertLess(boundary[1], matched[1])
+        self.assertLess(boundary[2], baseline[2])
+        self.assertLess(boundary[2], matched[2] + 10)
