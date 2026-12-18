@@ -403,6 +403,12 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// Fit constant-height XY arcs inside the existing path-error budget.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fit_arcs: bool,
+    /// With `fit_arcs`: a run that climbs evenly is cut as a helix (#40).
+    /// Off unless asked for: a helix whose climb is under a controller's
+    /// output resolution cannot be posted as one block, so the choice is
+    /// the caller's.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fit_helices: bool,
     pub clearance_z_mm: f64,
     /// Raster row direction.
     #[serde(default = "default_axis")]
@@ -1026,6 +1032,7 @@ impl<G> ParallelOperation<G> {
             stepover_mm: self.stepover_mm,
             scallop_height_mm: self.scallop_height_mm,
             fit_arcs: self.fit_arcs,
+            fit_helices: self.fit_helices,
             clearance_z_mm: self.clearance_z_mm,
             axis: self.axis,
             pass_angle_deg: self.pass_angle_deg,
@@ -1121,6 +1128,9 @@ pub struct ParallelReport {
     /// Constant-height XY cuts accepted by the arc proof.
     #[serde(skip_serializing_if = "no_entries")]
     pub fitted_arcs: usize,
+    /// Of those, the ones that climb: cut as helices (#40).
+    #[serde(skip_serializing_if = "no_entries")]
+    pub fitted_helices: usize,
     pub reused_segments: usize,
     pub vertical_transitions: usize,
     pub transition_moves: usize,
@@ -1720,6 +1730,9 @@ impl ParallelPlan {
                 "slope_boundary_pass needs slope_to_deg below 90: it runs along the curve where the slope is slope_to_deg".into(),
             );
         }
+        if op.fit_helices && !op.fit_arcs {
+            return Err("fit_helices needs fit_arcs: helices are fitted where arcs are".into());
+        }
         let (mut passes, spoke_pitch, spokes, spiral_least_pitch, morphed) =
             Self::passes(&op, mesh, &surface, spec, radius, cancel)?;
         let axis = if op.axis == TraverseAxis::X { 0 } else { 1 };
@@ -2314,6 +2327,7 @@ impl ParallelPlan {
             adaptive_splits: 0,
             compacted_vertices: 0,
             fitted_arcs: 0,
+            fitted_helices: 0,
             reused_segments: 0,
             vertical_transitions: 0,
             transition_moves: 0,
@@ -3021,20 +3035,30 @@ impl ParallelPlan {
         {
             return Ok(None);
         }
-        let n = vertices
+        // With `fit_helices` a run need not be level (#40): a turn that
+        // climbs evenly is a helix, fitted below with its height linear in
+        // the angle.
+        let n = if self.op.fit_helices {
+            vertices.len().min(FITTED_RUN)
+        } else {
+            0
+        };
+        // The level run from here, as before: tried at its own lengths too,
+        // so a level stretch that a climb follows is fitted whole.
+        let flat = vertices
             .iter()
             .take(FITTED_RUN)
             .take_while(|p| (p[2] - start[2]).abs() <= level)
             .count();
+        let mut counts: Vec<usize> = [n, flat]
+            .into_iter()
+            .flat_map(|n| [1, 2, 4, 8, 16].map(|k| n.div_ceil(k)))
+            .collect();
+        counts.sort_unstable_by(|a, b| b.cmp(a));
+        counts.dedup();
         // A shorter attempt keeps the same start and never consumes a
         // segment until an arc has been proved.
-        for count in [
-            n,
-            n.div_ceil(2),
-            n.div_ceil(4),
-            n.div_ceil(8),
-            n.div_ceil(16),
-        ] {
+        for count in counts {
             if count < 4 || budget <= 0. {
                 break;
             }
@@ -3043,13 +3067,32 @@ impl ParallelPlan {
             let Some((center, sweep, band)) = arc_band(&xy, budget) else {
                 continue;
             };
-            // The arc is cut at the height the tool is at; the run's
-            // vertices are within this of it.
+            // The arc starts at the height the tool is at. A level run
+            // (its last vertex within rounding of that height) is cut as an
+            // arc at that height. Any other is cut as a helix to the last
+            // vertex's height, the height linear in the angle about the
+            // centre; `rise` is the most the run's chords are off that in
+            // height: the most a vertex is, and, along a chord, where the
+            // angle about the centre is not linear in the way along the
+            // chord (by less than 0.045 of the chord's angle for chords of
+            // up to a quarter turn, which `arc_band` holds them to), a
+            // twentieth of the height the helix gains over that chord.
             let height = self.position[2] + self.tip_offset;
-            let rise = vertices
-                .iter()
-                .map(|p| (p[2] - height).abs())
-                .fold(0., f64::max);
+            let last = vertices[count - 1][2];
+            let climb = if (last - height).abs() <= level {
+                0.
+            } else {
+                last - height
+            };
+            let mut turned = 0.;
+            let mut rise: f64 = 0.;
+            for w in vertices.windows(2) {
+                let [a, b] = std::array::from_fn(|i| [w[i][0] - center[0], w[i][1] - center[1]]);
+                let angle = metallic::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
+                turned += angle;
+                let on_helix = height + climb * (turned / sweep).clamp(0., 1.);
+                rise = rise.max((w[1][2] - on_helix).abs() + 0.05 * (climb * angle / sweep).abs());
+            }
             let band = band + rise;
             if band > budget {
                 continue;
@@ -3077,7 +3120,7 @@ impl ParallelPlan {
                 let on_base = w[0][2].max(w[1][2]) <= self.op.floor_z_mm + self.inflated + level;
                 let excess = if on_base {
                     Some(band)
-                } else {
+                } else if (w[0][2] - w[1][2]).abs() <= level {
                     self.surface.horizontal_excess_bound(
                         w[0],
                         w[1],
@@ -3086,6 +3129,43 @@ impl ParallelPlan {
                         &mut work,
                         cancel,
                     )?
+                } else {
+                    // A chord that climbs: bounded over its whole length
+                    // against what supports the smaller ball at its middle
+                    // (`excess_bound`, as a line's own certificate is).
+                    // Where that support does not reach the chord's ends
+                    // (another facet under them) the chord is halved and
+                    // each half bounded against its own, as a line is
+                    // split: the chord is the same, only the proof is in
+                    // pieces.
+                    let mut pieces = vec![(w[0], w[1], 0u8)];
+                    let mut worst = Some(0f64);
+                    while let Some((a, b, depth)) = pieces.pop() {
+                        let middle = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
+                        let contact = self.surface.contact(
+                            middle,
+                            self.inflated - band,
+                            &mut work,
+                            cancel,
+                        )?;
+                        let bound = self
+                            .surface
+                            .excess_bound(a, b, contact, self.inflated - band)
+                            .filter(|e| *e <= self.op.path_error_mm);
+                        match bound {
+                            Some(e) => worst = worst.map(|w| w.max(e)),
+                            None if depth < 6 => {
+                                let m = [middle[0], middle[1], (a[2] + b[2]) / 2.];
+                                pieces.push((a, m, depth + 1));
+                                pieces.push((m, b, depth + 1));
+                            }
+                            None => {
+                                worst = None;
+                                break;
+                            }
+                        }
+                    }
+                    worst
                 };
                 let Some(excess) = excess.filter(|e| *e <= self.op.path_error_mm) else {
                     certified = false;
@@ -3099,14 +3179,24 @@ impl ParallelPlan {
             let end = [
                 vertices[count - 1][0],
                 vertices[count - 1][1],
-                self.position[2],
+                self.position[2] + climb,
             ];
-            let curve = Curve::Arc {
-                start: self.position,
-                end,
-                center: [center[0], center[1], end[2]],
-                plane: Plane::Xy,
-                sweep_rad: sweep,
+            let curve = if climb == 0. {
+                Curve::Arc {
+                    start: self.position,
+                    end,
+                    center: [center[0], center[1], end[2]],
+                    plane: Plane::Xy,
+                    sweep_rad: sweep,
+                }
+            } else {
+                Curve::Helix {
+                    start: self.position,
+                    end,
+                    center: [center[0], center[1], self.position[2]],
+                    plane: Plane::Xy,
+                    sweep_rad: sweep,
+                }
             };
             let Ok(prepared) = curve.prepare(self.op.tolerance_mm) else {
                 continue;
@@ -3132,6 +3222,9 @@ impl ParallelPlan {
                     .max(maximum),
             );
             self.report.fitted_arcs += 1;
+            if climb != 0. {
+                self.report.fitted_helices += 1;
+            }
             return Ok(result);
         }
         self.report.work = work;

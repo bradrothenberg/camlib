@@ -158,6 +158,109 @@ class FitArcsLevelTest(unittest.TestCase):
                 centre = (cx + radius * math.cos(a), cy + radius * math.sin(a), curve["start"][2] + part.BALL)
                 self.assertGreaterEqual(part.part_distance(centre), part.BALL - part.MAX_ERROR - 1e-6)
 
+    def test_turns_that_climb_are_helices_when_asked(self):
+        """On the dome a turn of the spiral climbs, so no level arc fits it. Its height is linear in the angle to
+        well within the band, and with `fit_helices` it is cut as a helix (#40). The mesh has to be as smooth as
+        the band for that: the ball's path follows the facets, and on the part's usual mesh (0.01 mm) it wanders
+        more than the 0.0025 mm an arc may be off its run, so this is on one meshed to 0.002 mm."""
+        from camlib.cadquery import export_surface_mesh
+
+        fine = export_surface_mesh(
+            part.target(), source=dict(model="dome on a floor", revision="1"), max_error_mm=0.002
+        )
+
+        def spiral(**fit):
+            return lambda tool: Spiral(
+                "s", tool, fine, part.BASE - 0.1, 0.5, 40, (part.CX, part.CY), outer_radius_mm=17.0,
+                entry=RampEntry(angle_deg=10, min_length_mm=1), **fit, **CUT,
+            )  # fmt: skip
+
+        plain, _ = run(fine, spiral())
+        arcs_only, _ = run(fine, spiral(fit_arcs=True))
+        fitted, report = run(fine, spiral(fit_arcs=True, fit_helices=True))
+        # Without the option nothing is a helix, and the dome stays lines.
+        self.assertEqual({m["curve"]["kind"] for m in arcs_only}, {"line", "arc"})
+        self.assertGreater(len(arcs_only), 0.9 * len(plain))
+        # With it: a twentieth of the blocks.
+        helices = [m for m in fitted if m["curve"]["kind"] == "helix"]
+        self.assertGreater(len(helices), 150)
+        self.assertEqual(report["fitted_helices"], len(helices))
+        self.assertLess(len(fitted), 0.1 * len(plain))
+        # Along every helix (its ends and seven points between, the height linear in the angle as a controller
+        # cuts it) the ball is a ball radius off the sphere, within the mesh's error below and the planning margin
+        # and the path error above.
+        for move in helices:
+            curve = move["curve"]
+            cx, cy = curve["center"][:2]
+            radius = math.dist(curve["start"][:2], (cx, cy))
+            a0 = math.atan2(curve["start"][1] - cy, curve["start"][0] - cx)
+            self.assertNotEqual(curve["start"][2], curve["end"][2])
+            self.assertAlmostEqual(math.dist(curve["end"][:2], (cx, cy)), radius, delta=0.003)
+            for k in range(9):
+                t = k / 8
+                a = a0 + t * curve["sweep_rad"]
+                z = curve["start"][2] + t * (curve["end"][2] - curve["start"][2])
+                centre = (cx + radius * math.cos(a), cy + radius * math.sin(a), z + part.BALL)
+                if math.hypot(centre[0] - part.CX, centre[1] - part.CY) > 16.5:
+                    continue  # at the dome's foot the ball is on the floor as well
+                off = math.dist(centre, (part.CX, part.CY, part.SZ)) - part.SPHERE - part.BALL
+                self.assertGreaterEqual(off, -0.002 - 1e-6, move)
+                self.assertLess(off, 0.002 + 0.005 + 0.005 + 1e-3, move)
+        # Helices need arcs.
+        with self.assertRaisesRegex(Exception, "fit_helices needs fit_arcs"):
+            run(fine, spiral(fit_helices=True))
+
+    def test_fitted_helices_post_as_one_block_each(self):
+        """Through the post that decodes every block and certifies it against its source move: each helix is one
+        G2/G3 block with a Z word."""
+        import dataclasses
+
+        from camlib.cadquery import export_surface_mesh
+        from camlib.motion import Program
+        from camlib.post import LoweringOptions, ToolSetting, post_program
+        from camlib.postprocessor import _typed
+        from camlib.simulation import OperationUpdate
+        from camlib.tools import ToolAssembly
+        from test_arc_output_policy import adaptive_job
+
+        fine = export_surface_mesh(
+            part.target(), source=dict(model="dome on a floor", revision="1"), max_error_mm=0.002
+        )
+        job = part.geodesic_job("boundary", fine)
+        op = Spiral(
+            "s", job["tools"][0], fine, part.BASE - 0.1, 0.5, 40, (part.CX, part.CY), outer_radius_mm=17.0,
+            entry=RampEntry(angle_deg=10, min_length_mm=1), fit_arcs=True, fit_helices=True, **CUT,
+        )  # fmt: skip
+        events, helices = [], 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with Simulation(**dict(job, operations=(op,))) as sim:
+                manifest = sim.state.manifest
+                for update in sim.run_operations():
+                    if isinstance(update, OperationUpdate):
+                        events.extend(_typed(e) for e in update.events)
+                    elif isinstance(update, Update):
+                        events.append(_typed(dict(kind="motion", motion=update.motion)))
+                        helices += update.motion["curve"]["kind"] == "helix"
+        tools = tuple(ToolAssembly.from_dict(t) for t in manifest["tools"])
+        program = Program("helices", "1", tools, tuple(manifest["initial_position_mm"]), tuple(events))
+        _, machine = adaptive_job(0.6)
+        machine = dataclasses.replace(
+            machine,
+            tools=(
+                ToolSetting.for_tool(
+                    tools[0], number=1, length_register=1, position_after_mm=tuple(manifest["initial_position_mm"])
+                ),
+            ),
+        )
+        text = "".join(c.text for c in post_program(program, machine, lowering=LoweringOptions(native_arcs=True)))
+        lines = text.splitlines()
+        climbing = [line for line in lines if line.startswith(("G2 ", "G3 ")) and " Z" in line]
+        self.assertGreater(helices, 150)
+        self.assertEqual(len(climbing), helices)
+        # The whole operation: under 600 blocks where its lines alone were 8,600.
+        self.assertLess(len(lines), 600)
+
 
 if __name__ == "__main__":
     unittest.main()
