@@ -2444,7 +2444,13 @@ it): the cutter comes down through air to the stock's top over the path the
 ramp follows (the raster row's line, or the pattern pass's own path), then
 zigzags down that path at the declared angle and feed, never below the
 part's contact along it, every move proven clear of the protected part; the
-report counts them as `ramped_entries`. A pass too short for that ramp (it
+report counts them as `ramped_entries`. A Scallop or Geodesic pass that
+cannot be entered where it was given to start (a ramp cannot come down along
+a path that climbs: the fill pass from a hollow's bottom out to its rim, a
+ring that dips into a hollow) is taken from another end before anything is
+refused: a ring from its highest point, then from each quarter of the way
+round, its direction kept; an open geodesic pass from its other end
+(`retaken_passes`). A pass too short for that ramp (it
 would have to turn back on a span shorter than `min_length_mm`: a fragment a
 fraction of a millimetre long where a pass meets the region's edge, #586), or
 whose path has stock above the feed height, is ramped into along its lead-in

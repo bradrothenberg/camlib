@@ -1047,6 +1047,12 @@ pub struct ParallelReport {
     /// a horizontal lead, because live stock stood above the air entry.
     #[serde(skip_serializing_if = "no_entries")]
     pub side_entries: usize,
+    /// Passes whose entry could not be planned where they were given to
+    /// start and that were taken from another end instead (`retake_pass`):
+    /// a ring from its highest point, an open geodesic pass from its other
+    /// end.
+    #[serde(skip_serializing_if = "no_entries")]
+    pub retaken_passes: usize,
     /// The most stock an entry plunge was let through where the stock
     /// cells cannot tell stock from the part: a cell whose upper bound is no
     /// higher than the part's highest point within it (stock finished to
@@ -2088,6 +2094,7 @@ impl ParallelPlan {
             ramped_entries: 0,
             lead_in_ramps: 0,
             side_entries: 0,
+            retaken_passes: 0,
             max_admitted_plunge_mm: 0.,
             path_error_mm: op.path_error_mm,
             safety_margin_mm: op.safety_margin_mm,
@@ -2506,6 +2513,74 @@ impl ParallelPlan {
         self.prepared_segment = None;
         self.report.work = work;
         Ok(())
+    }
+    /// After `plan_entry` refused the pass as it is given: the same pass
+    /// taken from another end, where its entry can be planned. True when
+    /// one was found (the pass is then set up and its entry planned).
+    ///
+    /// A pass that climbs from where it starts cannot be ramped onto from
+    /// there under stock: the ramp comes down along the path while the path
+    /// goes up. The lowest ring of a hollow, and a fill pass from a
+    /// hollow's bottom out to its rim, were refused for that, though they
+    /// can be entered where they are highest or from their other end.
+    ///
+    /// - A ring (a closed pass of Scallop or Geodesic, whose start is the
+    ///   planner's choice) is started at its highest point instead, then at
+    ///   each quarter of the way round from there. Its direction is kept.
+    /// - An open pass of Geodesic (its direction is the planner's choice
+    ///   too) is taken from its other end.
+    ///
+    /// Passes whose start or direction the caller gave (a projected path, a
+    /// spiral, a spoke, a morphed pass, a pencil trace) are left as they
+    /// are, and so is everything where `cutting_sense` was asked for and
+    /// turning would break it.
+    fn retake_pass(
+        &mut self,
+        stock: &Stock,
+        work: &mut SurfaceWork,
+        cancel: &impl CancelSignal,
+    ) -> Result<bool, String> {
+        let free = matches!(
+            self.op.pattern,
+            FinishPattern::Scallop
+                | FinishPattern::ScallopIntrinsic
+                | FinishPattern::Geodesic { .. }
+        );
+        if !free || self.passes.is_empty() {
+            return Ok(false);
+        }
+        let given = self.passes[self.row].clone();
+        let closed = given.len() > 3 && given.first() == given.last();
+        let mut candidates: Vec<Vec<[f64; 2]>> = vec![];
+        if closed {
+            let n = given.len() - 1;
+            let highest = (0..n)
+                .max_by(|&i, &j| self.vertices[i][2].total_cmp(&self.vertices[j][2]))
+                .unwrap_or(0);
+            for quarter in 0..4 {
+                let first = (highest + quarter * n / 4) % n;
+                if first == 0 {
+                    continue;
+                }
+                let mut turned = given[..n].to_vec();
+                turned.rotate_left(first);
+                turned.push(turned[0]);
+                candidates.push(turned);
+            }
+        } else if matches!(self.op.pattern, FinishPattern::Geodesic { .. }) {
+            candidates.push(given.iter().rev().copied().collect());
+        }
+        for candidate in candidates {
+            self.passes[self.row] = candidate;
+            self.setup_pass(cancel)?;
+            if self.plan_entry(stock, work, cancel).is_ok() {
+                self.report.retaken_passes += 1;
+                return Ok(true);
+            }
+        }
+        self.passes[self.row] = given;
+        self.setup_pass(cancel)?;
+        Ok(false)
     }
     /// The tool's reference height resting on the offset part at `xy`.
     fn contact_z(
@@ -3512,7 +3587,11 @@ impl ParallelPlan {
                 Phase::Approach => {
                     self.setup_row(cancel)?;
                     let mut work = self.report.work;
-                    self.plan_entry(stock, &mut work, cancel)?;
+                    if let Err(refusal) = self.plan_entry(stock, &mut work, cancel)
+                        && !self.retake_pass(stock, &mut work, cancel)?
+                    {
+                        return Err(refusal);
+                    }
                     self.report.work = work;
                     // Travel at the current rapid height.
                     let result = self.emit(
