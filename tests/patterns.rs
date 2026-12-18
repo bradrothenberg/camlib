@@ -394,7 +394,15 @@ fn scallop_offsets_cover_the_dome_without_gouging() {
     assert!(plan.report().rows >= 1);
     assert_eq!(plan.report().rows_completed, plan.report().rows);
     assert!(motions.iter().any(|m| m.kind == MoveKind::Cut));
-    assert!(stock.volume().removed_lower_mm3 > 8.);
+    // The dome's 0.1 mm skin comes off (the roughed stock's cells hold it
+    // between their certain and possible heights, so it is the possible
+    // volume that falls). The skin on the machining base round the dome
+    // stays: the passes are offsets on the surface, which has no faces
+    // there, where the offsets of the stock's outline also cut the base
+    // (the certain volume fell by more than 8 mm3 then).
+    let volume = stock.volume();
+    assert!(volume.removed_upper_mm3 > 8., "{volume:?}");
+    assert!(volume.removed_lower_mm3 < 1., "{volume:?}");
 }
 
 /// Cutting length turning clockwise and counter-clockwise about the dome's

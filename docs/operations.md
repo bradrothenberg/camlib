@@ -2759,7 +2759,10 @@ passes are the exact iso-curves of the distance along the part from the
 boundary of its upward faces: the planner of [`Geodesic`](#geodesic-geodesic)
 with `seed="boundary"`, in contact mode, with its certified coverage, fill
 passes and report (`report["geodesic"]`), and every chord lifted and checked
-like `Parallel`.
+like `Parallel`. Only the surface is cut: where the surface mesh has no
+faces (stock beyond the part seen from above), the machining base at
+`floor_z_mm` is left as it is, as with `Geodesic`; `Parallel` and `Spiral`
+cut it.
 
 The stepover is a stepover on the part (#44). Until then it was measured
 over a grid of the ball's centres, which is a stepover on the surface the
