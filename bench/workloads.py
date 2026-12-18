@@ -812,6 +812,40 @@ def _morph():
     return dict(config, operations=(op,))
 
 
+def _morph_even():
+    import camlib
+
+    # Up one side of the roof, between two paths that close in from 9 mm to 2.5 mm: the stepover measured along the
+    # slope, and passes left out where the paths close in (#43).
+    import cadquery as cq
+    from camlib.cadquery import export_stock_mesh
+
+    config = _options(_roof())
+    # Finishing follows roughing: the blank is the roof with 0.1 mm left on it.
+    envelope = cq.Workplane("XZ").polyline([(0, 0), (24, 0), (24, 4.1), (12, 8.1), (0, 4.1)]).close().extrude(-16)
+    config["stock"] = camlib.StockSpec.from_mesh(export_stock_mesh(envelope), 0.25)
+    tool, surface = config["tools"][0], config["operations"][0].surface
+    a = camlib.TracePath((2, 1), (camlib.TraceLine((2, 15)),))
+    b = camlib.TracePath((11, 1), (camlib.TraceLine((4.5, 15)),))
+    op = camlib.Morph(
+        "morph",
+        tool,
+        surface,
+        0,
+        0.5,
+        12,
+        a,
+        b,
+        **CUT,
+        tool_number=1,
+        length_register=1,
+        slope_aware_stepover=True,
+        skip_crowded_passes=True,
+        entry=camlib.RampEntry(angle_deg=10, min_length_mm=1),
+    )
+    return dict(config, operations=(op,))
+
+
 def _steep_and_shallow():
     import camlib
 
@@ -1643,6 +1677,14 @@ WORKLOADS = (
         "project", "mill", "Project curves onto a roof", {"project": ("Project", 42)}, _pattern("project"), _roof_target
     ),
     Workload("morph", "mill", "Morph between two edges of a roof", {"morph": ("Morph", 43)}, _morph, _roof_target),
+    Workload(
+        "morph-even",
+        "mill",
+        "Morph up a roof's slope between paths that close in, spaced along the slope",
+        {"morph": ("Morph", 43)},
+        _morph_even,
+        _roof_target,
+    ),
     Workload(
         "scallop",
         "mill",

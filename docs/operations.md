@@ -2513,11 +2513,61 @@ model stores. camlib plans what was asked and says so with a `CamWarning`
 naming the operation when the paths' ends are closer joined start to end
 than start to start: reverse one path.
 
+The stepover is measured seen from above, where the paths are farthest
+apart. Two options change that (#43), both off unless asked for:
+
+- `slope_aware_stepover=True` (ball end mills) measures it along the part,
+  through the points the ball touches: more passes where the part slopes
+  across them, and in a hollow, where the ball's contact moves farther than
+  its centre; fewer on a dome, where it moves less. Between each two
+  neighbouring passes the contacts are nowhere more than `stepover_mm`
+  apart, and they are that far apart where the part makes them farthest;
+  the passes are whole blends between the two paths, so elsewhere they are
+  closer, as the part's shape makes them. Measured on a 12 mm hollow with a
+  6 mm ball at 0.5 mm, passes across it: 0.67 to 0.86 mm between contacts
+  seen from above (21 passes), 0.48 to 0.49 slope-aware (31 passes). Where
+  the ball jumps from one face to another (a crease, the foot of a wall) the
+  part between its two contacts is not its to cut, and adds no passes. The
+  contacts are taken with the contact normal averaged over half the ball's
+  radius along the way across, because on a triangle mesh the contact hops
+  from facet to facet. The report gives `morph_levels`, the number of
+  blends.
+- `skip_crowded_passes=True`: where the paths close in, the passes crowd
+  (half as far apart where the paths are half as far apart). A pass is then
+  left out over the stretches where the passes that stay either side of it
+  are within a stepover of each other: every other pass first, then every
+  other of those left, and so on. What is cut is nowhere more than a
+  stepover from the next pass and, apart from short stretches kept so a pass
+  is not broken up (less than two stepovers long), not less than half of
+  one. Both paths are always cut whole. Each kept stretch is a pass of its
+  own, entered and left like any other. The report gives `morph_left_out`
+  (stretches) and `morph_left_out_mm` (their length seen from above). The
+  two options work together: the crowding is then judged along the part.
+
+A region with four boundaries takes two more paths (#43):
+`start_side_path=` from `from_path`'s start to `to_path`'s start, and
+`end_side_path=` from `from_path`'s end to `to_path`'s end (either may be
+given running the other way; both or neither; a side that does not join the
+paths' ends is refused by name). Every pass then starts on the first side
+and ends on the second, blended between all four boundaries: the bilinearly
+blended Coons patch (S. A. Coons, *Surfaces for Computer-Aided Design of
+Space Forms*, MIT MAC-TR-41, 1967), which moves each straight blend by what
+the side curves are off the straight lines between their ends. With straight
+sides it is the two-path morph. The stepover is then measured along the
+curved lines across the passes, and no two neighbouring passes are more than
+`stepover_mm` apart along them. camlib does not check that the four
+boundaries enclose a region without folding over: paths that cross give
+passes that cross.
+
 `camlib.cadquery.flow_paths(face, stepover_mm=..., ball_radius_mm=..., along="u")`
 turns a CAD face's own parameter lines into XY paths at most `stepover_mm`
 apart (seen from above), for `Project`: flow finishing that follows the face's
 shape. The face only shapes the passes; the surface mesh decides the heights
-and the clearance proof.
+and the clearance proof. `slope_aware_stepover=True` (#43) measures the gap
+between the lines on the face itself instead of seen from above, so they are
+at most `stepover_mm` apart along a sloped face (lines that far apart seen
+from above are 1 / cos(slope) farther apart on it); with `ball_radius_mm`
+the ball touches the face on those lines, so that is the spacing of the cut.
 
 `ball_radius_mm` is required: it says where the ball goes on each line.
 `Project` puts the ball's centre on its paths, and on a sloped face the ball

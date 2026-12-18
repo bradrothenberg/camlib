@@ -100,6 +100,34 @@ class MorphFlowTest(unittest.TestCase):
         self.assertGreater(removed, 0.5)
         self.assertEqual(report["rows_completed"], len(paths))
 
+    def test_flow_paths_spaced_along_a_sloped_face(self):
+        from camlib.cadquery import flow_paths
+
+        solid = roof().target()
+        # The roof's left slope rises 4 in 12: lines 0.6 mm apart seen from above are 0.632 apart on it.
+        face = max(
+            solid.faces().vals(), key=lambda f: f.Center().z if f.normalAt().z > 0.5 and f.Center().x < 12 else -1
+        )
+        rise = math.hypot(12, 4) / 12
+        for along in ("u", "v"):
+            plain = flow_paths(face, stepover_mm=0.6, ball_radius_mm=2, along=along, zigzag=False)
+            xs = sorted({round(p.start_mm[0], 9) for p in plain})
+            if len(xs) > 1:
+                break
+        # The lines step up the slope (in X): 12 mm in 20 gaps of 0.6, the cut's own spacing 0.632.
+        self.assertEqual(len(plain), 21)
+        gaps = [b - a for a, b in zip(xs, xs[1:])]
+        self.assertAlmostEqual(max(gaps) * rise, 0.6 * rise, places=6)
+        aware = flow_paths(
+            face, stepover_mm=0.6, ball_radius_mm=2, along=along, zigzag=False, slope_aware_stepover=True
+        )
+        xs = sorted({round(p.start_mm[0], 9) for p in aware})
+        gaps = [b - a for a, b in zip(xs, xs[1:])]
+        # 12.65 mm along the slope: 22 lines, 0.6 apart on the face but for the last.
+        self.assertEqual(len(aware), 23)
+        self.assertLessEqual(max(gaps) * rise, 0.6 + 1e-6)
+        self.assertAlmostEqual(sorted(gaps)[1] * rise, 0.6, places=5)
+
     def test_a_project_path_beyond_the_cutters_reach_of_the_stock_is_refused_with_the_fix(self):
         config = roof().parallel_job()
         tool, surface = config["tools"][0], config["operations"][0].surface

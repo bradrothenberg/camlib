@@ -1,0 +1,34 @@
+{
+  "name": "morph-even",
+  "operations": {
+    "morph": {
+      "air_cut_mm": 199.657,
+      "cut_mm": 491.35,
+      "cycle_seconds_exact_stop": 111.361,
+      "cycle_seconds_tangent": 109.838,
+      "link_mm": 0.0,
+      "moves": 499,
+      "plunges": 328,
+      "rapid_mm": 127.816,
+      "removed_mm3": 6.737,
+      "retracts": 40
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 111.361,
+    "cycle_seconds_tangent": 109.838,
+    "material": {
+      "leftover_mm3": [
+        4.37,
+        166.17
+      ],
+      "overcut_mm3": [
+        0.0,
+        38.869
+      ]
+    },
+    "moves": 499,
+    "post_error": null,
+    "posted_blocks": 522
+  }
+}

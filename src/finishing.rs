@@ -144,7 +144,13 @@ pub(crate) fn rounded_chord(
 
 /// The pattern's passes, the widest spacing of radial spokes, what a
 /// bounded radial pattern added and a slope-aware spiral's least pitch.
-type PatternPasses = (Vec<Pass>, f64, Option<patterns::RadialSpokes>, Option<f64>);
+type PatternPasses = (
+    Vec<Pass>,
+    f64,
+    Option<patterns::RadialSpokes>,
+    Option<f64>,
+    Option<patterns::Morphed>,
+);
 
 fn raster_coordinate(
     spec: &StockSpec,
@@ -1060,6 +1066,15 @@ pub struct ParallelReport {
     /// surface.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spiral_least_pitch_mm: Option<f64>,
+    /// Morph (#43): the blended curves between the two paths, both
+    /// included, and with `skip_crowded_passes` the stretches of them left
+    /// out where the passes crowd and their length in plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morph_levels: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morph_left_out_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morph_left_out: Option<usize>,
     /// Radial with `max_stepover_mm` (#41): the shorter spokes added between
     /// those of the angular step, and the most the angle between two was
     /// halved. `row_pitch_mm` is then the bound itself.
@@ -1679,8 +1694,8 @@ impl ParallelPlan {
             return Err("surface target exceeds initial stock top".into());
         }
         let mut limits = slope_limits("parallel finishing", op.slope_from_deg, op.slope_to_deg)?;
-        let (mut passes, spoke_pitch, spokes, spiral_least_pitch) =
-            Self::passes(&op, mesh, spec, radius, cancel)?;
+        let (mut passes, spoke_pitch, spokes, spiral_least_pitch, morphed) =
+            Self::passes(&op, mesh, &surface, spec, radius, cancel)?;
         let axis = if op.axis == TraverseAxis::X { 0 } else { 1 };
         let cross = 1 - axis;
         // The direction the rows step in, and the rounded rectangle's extent
@@ -1718,11 +1733,16 @@ impl ParallelPlan {
         // above its rest on the part offset by the radial stock.
         let axial = op.axial_stock_to_leave_mm.unwrap_or(op.stock_to_leave_mm);
         let raster_coordinates = if op.slope_aware_stepover {
-            if !(op.pattern.is_raster() || matches!(op.pattern, FinishPattern::Spiral { .. }))
+            if !(op.pattern.is_raster()
+                || matches!(
+                    op.pattern,
+                    FinishPattern::Spiral { .. } | FinishPattern::Morph { .. }
+                ))
                 || !matches!(cutter.shape, CutterShape::Ball)
             {
                 return Err(
-                    "slope-aware stepover requires a ball-end parallel raster or spiral".into(),
+                    "slope-aware stepover requires a ball-end parallel raster, spiral or morph"
+                        .into(),
                 );
             }
             if !op.pattern.is_raster() {
@@ -2164,6 +2184,9 @@ impl ParallelPlan {
             rows,
             row_pitch_mm: pitch,
             spiral_least_pitch_mm: spiral_least_pitch,
+            morph_levels: morphed.map(|m| m.levels),
+            morph_left_out_mm: morphed.filter(|m| m.left_out > 0).map(|m| m.left_out_mm),
+            morph_left_out: morphed.filter(|m| m.left_out > 0).map(|m| m.left_out),
             radial_spokes_added: spokes.map(|s| s.added),
             radial_halvings: spokes.map(|s| s.halvings),
             scallop_height_mm: scallop.map(|(h, _)| h),
@@ -2319,6 +2342,7 @@ impl ParallelPlan {
     fn passes(
         op: &ParallelOperation,
         mesh: &SurfaceMesh,
+        surface: &PreparedSurface,
         spec: &StockSpec,
         radius: f64,
         cancel: &impl CancelSignal,
@@ -2356,6 +2380,7 @@ impl ParallelPlan {
         let mut spoke_pitch = 0.;
         let mut spokes = None;
         let mut spiral_least_pitch = None;
+        let mut morphed = None;
         let passes = match &op.pattern {
             // Pencil passes need the prepared surface: found in prepare.
             FinishPattern::Raster
@@ -2471,13 +2496,56 @@ impl ParallelPlan {
                 .flat_map(|spoke| patterns::clip(spoke, lo, hi))
                 .collect()
             }
-            FinishPattern::Morph { from, to } => {
+            FinishPattern::Morph {
+                from,
+                to,
+                skip_crowded_passes,
+                start_side,
+                end_side,
+            } => {
                 let a = patterns::flatten(from, 0, sagitta, guard)
                     .map_err(|e| format!("invalid morph parameters: {e}"))?;
                 let b = patterns::flatten(to, 1, sagitta, guard)
                     .map_err(|e| format!("invalid morph parameters: {e}"))?;
                 let spacing = (op.stepover_mm / 2.).min(radius / 4.).max(16. * guard);
-                patterns::morph(&a, &b, op.stepover_mm, spacing)
+                // Slope-aware: the stepover is measured along the part,
+                // through the points the ball touches (#43).
+                let reach = radius + op.stock_to_leave_mm;
+                let mut work = SurfaceWork::default();
+                let mut touch = |p: [f64; 2]| {
+                    surface.contact(p, reach, &mut work, cancel).map(|contact| {
+                        (
+                            [p[0], p[1], contact.center_z],
+                            contact.contact_normal(p, reach),
+                        )
+                    })
+                };
+                let sides = match (start_side, end_side) {
+                    (None, None) => None,
+                    (Some(first), Some(second)) => Some((
+                        patterns::flatten(first, 2, sagitta, guard)
+                            .map_err(|e| format!("invalid morph parameters: {e}"))?,
+                        patterns::flatten(second, 3, sagitta, guard)
+                            .map_err(|e| format!("invalid morph parameters: {e}"))?,
+                    )),
+                    _ => {
+                        return Err("invalid morph parameters: give both start_side_path and end_side_path, or neither".into());
+                    }
+                };
+                let (found, made) = patterns::morph(
+                    &a,
+                    &b,
+                    op.stepover_mm,
+                    spacing,
+                    sides.as_ref().map(|(c, d)| (c.as_slice(), d.as_slice())),
+                    op.slope_aware_stepover.then_some(&mut touch),
+                    reach,
+                    *skip_crowded_passes,
+                    guard,
+                    cancel,
+                )?;
+                morphed = Some(made);
+                found
                     .iter()
                     .flat_map(|pass| patterns::clip(pass, lo, hi))
                     .collect()
@@ -2510,7 +2578,7 @@ impl ParallelPlan {
                 passes
             }
         };
-        Ok((passes, spoke_pitch, spokes, spiral_least_pitch))
+        Ok((passes, spoke_pitch, spokes, spiral_least_pitch, morphed))
     }
     /// XY extent of raster row `row` (as setup_row), for slope-limited passes.
     fn raster_row(

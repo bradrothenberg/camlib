@@ -58,7 +58,23 @@ pub enum FinishPattern {
     Project { paths: Vec<TracePath> },
     /// Passes morphed between two XY guide curves (both followed from their
     /// start), at most `stepover_mm` apart: blends between two edges or rails.
-    Morph { from: TracePath, to: TracePath },
+    Morph {
+        from: TracePath,
+        to: TracePath,
+        /// Leave a pass out over the stretches where the passes either
+        /// side of it are within a stepover of each other (the paths close
+        /// in): see `morph`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_crowded_passes: bool,
+        /// Side curves for a region with four boundaries: from the start
+        /// of `from` to the start of `to`, and from their ends. The passes
+        /// then start on the first and end on the second (a Coons patch:
+        /// see `morph`). Both or neither.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_side: Option<TracePath>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_side: Option<TracePath>,
+    },
     /// Concave creases where the ball touches two faces at once (inside
     /// corners, valleys): contact normals across a crease differ by at least
     /// `min_angle_deg`.
@@ -773,16 +789,71 @@ pub(crate) fn flatten(
     Ok(points)
 }
 
-/// Clip a polyline to the rectangle `lo..hi`; each visible run is one pass.
+/// The ball's centre resting on the part over a point, and its unit
+/// contact normal (from the contact to the centre).
+pub(crate) type Touch<'a> = &'a mut dyn FnMut([f64; 2]) -> Result<([f64; 3], [f64; 3]), String>;
+pub(crate) type Curves = Vec<Vec<[f64; 2]>>;
+/// The two side curves of a morph with four boundaries.
+pub(crate) type Sides<'a> = (&'a [[f64; 2]], &'a [[f64; 2]]);
+/// A contact normal turning by more than this (radians) between two
+/// samples of a cross line is a jump of the ball to another face.
+const MORPH_JUMP: f64 = 0.25;
+
+/// What `morph` made beyond the plain blend (#43).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Morphed {
+    /// Blended curves from one path to the other, both included.
+    pub levels: usize,
+    /// Length (mm, in plan) of the stretches left out where the passes
+    /// crowd.
+    pub left_out_mm: f64,
+    /// Stretches left out.
+    pub left_out: usize,
+}
+
 /// Passes between two polylines: both resampled at the same arc-length
 /// fractions, then interpolated so that neighbouring passes are at most
 /// `stepover` apart everywhere; alternate passes are reversed (zigzag).
+///
+/// The lines joining the paths' matching points are the cross lines: a pass
+/// is the points the same fraction of the way along each of them.
+///
+/// `touch` (slope-aware, #43) gives the ball (of radius `reach`) resting on
+/// the part over a point. The stepover is then measured along the part:
+/// along each cross line, the length of the polyline through the ball's
+/// contacts at points half a `spacing` apart. The passes' fractions are taken one
+/// after another, each the farthest at which no cross line has gone more
+/// than the step along the part since the last, and the step is the largest
+/// not above `stepover` that takes the same number of passes, so the last
+/// gap is as wide as the others. Without `touch` the distance is the one in
+/// plan and the passes are evenly spaced fractions.
+///
+/// `sides`: two more boundaries, see `at` below.
+///
+/// `thin`: where the paths close in, the passes crowd (they are the stepover
+/// apart only where the paths are farthest apart). A pass is then left out
+/// over the stretches where the passes that stay either side of it are no
+/// more than a stepover apart, on a ladder of two: every other pass first
+/// (its two neighbours within a stepover of each other), then every other
+/// of those that remain (the passes two away on both sides within a
+/// stepover), and so on. What is cut is nowhere more than a stepover from
+/// the next pass, and nowhere less than half of one, except beside the
+/// second path where the count of passes is not a power of two. The paths
+/// themselves are always cut whole. Stretches less than two stepovers long
+/// between kept ones are kept.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn morph(
     a: &[[f64; 2]],
     b: &[[f64; 2]],
     stepover: f64,
     spacing: f64,
-) -> Vec<Vec<[f64; 2]>> {
+    sides: Option<Sides<'_>>,
+    mut touch: Option<Touch<'_>>,
+    reach: f64,
+    thin: bool,
+    guard: f64,
+    cancel: &impl crate::stock::CancelSignal,
+) -> Result<(Curves, Morphed), String> {
     let length = |p: &[[f64; 2]]| {
         p.windows(2)
             .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
@@ -817,27 +888,316 @@ pub(crate) fn morph(
         out
     };
     let (ra, rb) = (resample(a), resample(b));
-    let widest = ra
+    let width: Vec<f64> = ra
         .iter()
         .zip(&rb)
         .map(|(p, q)| (q[0] - p[0]).hypot(q[1] - p[1]))
-        .fold(0., f64::max);
-    let passes = ((widest / stepover).ceil() as usize).max(1);
-    (0..=passes)
-        .map(|k| {
-            let s = k as f64 / passes as f64;
-            let mut pass: Vec<[f64; 2]> = ra
-                .iter()
-                .zip(&rb)
-                .map(|(p, q)| [p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1])])
-                .collect();
-            if k % 2 == 1 {
-                pass.reverse();
+        .collect();
+    // A point a fraction of the way along a polyline.
+    let along = |p: &[[f64; 2]], t: f64| -> [f64; 2] {
+        let target = length(p) * t.clamp(0., 1.);
+        let mut acc = 0.;
+        for w in p.windows(2) {
+            let seg = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+            if acc + seg >= target && seg > 0. {
+                let f = (target - acc) / seg;
+                return [
+                    w[0][0] + f * (w[1][0] - w[0][0]),
+                    w[0][1] + f * (w[1][1] - w[0][1]),
+                ];
             }
-            pass
-        })
-        .collect()
+            acc += seg;
+        }
+        p[p.len() - 1]
+    };
+    // The side curves, each from the first path to the second: the first
+    // joins the paths' starts, the second their ends. Either may be given
+    // running the other way.
+    let d2 = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let sides = match sides {
+        None => None,
+        Some((first, second)) => {
+            let mut turned = vec![];
+            for (name, side, from, to) in [
+                ("start_side_path", first, ra[0], rb[0]),
+                ("end_side_path", second, ra[n], rb[n]),
+            ] {
+                let (head, tail) = (side[0], side[side.len() - 1]);
+                let mut side = side.to_vec();
+                if d2(head, from) > guard || d2(tail, to) > guard {
+                    side.reverse();
+                    if d2(tail, from) > guard || d2(head, to) > guard {
+                        return Err(format!(
+                            "invalid morph parameters: {name} must join the two paths' {}: it runs from {head:?} to {tail:?}, and they are at {from:?} (from_path) and {to:?} (to_path)",
+                            if name == "start_side_path" {
+                                "starts"
+                            } else {
+                                "ends"
+                            },
+                        ));
+                    }
+                }
+                turned.push(side);
+            }
+            let second = turned.pop().unwrap();
+            Some((turned.pop().unwrap(), second))
+        }
+    };
+    let widest = width
+        .iter()
+        .copied()
+        .chain(sides.iter().flat_map(|(c, d)| [length(c), length(d)]))
+        .fold(0., f64::max);
+    // The point of cross line `j` a fraction `s` of the way from the first
+    // path to the second: on the straight line between the paths' matching
+    // points or, with side curves, on the bilinearly blended Coons patch of
+    // the four boundaries (S. A. Coons, Surfaces for Computer-Aided Design
+    // of Space Forms, MIT MAC-TR-41, 1967): the straight line moved by what
+    // each side curve is off the straight line between its own ends,
+    // weighted by how near the cross line is to that side. A pass (one `s`)
+    // then starts on the first side curve and ends on the second, and the
+    // passes at 0 and 1 are the two paths.
+    let at = |j: usize, s: f64| {
+        let mut point = [
+            ra[j][0] + s * (rb[j][0] - ra[j][0]),
+            ra[j][1] + s * (rb[j][1] - ra[j][1]),
+        ];
+        if let Some((c, d)) = &sides {
+            let u = j as f64 / n as f64;
+            let (pc, pd) = (along(c, s), along(d, s));
+            for k in 0..2 {
+                point[k] += (1. - u) * (pc[k] - (ra[0][k] + s * (rb[0][k] - ra[0][k])))
+                    + u * (pd[k] - (ra[n][k] + s * (rb[n][k] - ra[n][k])));
+            }
+        }
+        point
+    };
+    // Distance along each cross line from the first path, at `steps + 1`
+    // evenly spaced fractions: along the part (slope-aware) or, with side
+    // curves, seen from above along the curved cross line.
+    let mut table: Vec<Vec<f64>> = vec![];
+    let steps = ((widest / (spacing / 2.)).ceil() as usize).max(1);
+    if touch.is_some() || sides.is_some() {
+        check_points((n + 1) as f64 * (steps + 1) as f64, "morph spacing")?;
+        for (j, &wide) in width.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err("morph planning cancelled".into());
+            }
+            let mut centres = Vec::with_capacity(steps + 1);
+            let mut normals = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let p = at(j, i as f64 / steps as f64);
+                let (centre, normal) = match touch.as_mut() {
+                    Some(touch) => touch(p)?,
+                    None => ([p[0], p[1], 0.], [0., 0., 1.]),
+                };
+                centres.push(centre);
+                normals.push(normal);
+            }
+            // The ball has jumped between two samples where its contact
+            // normal turns by more than `MORPH_JUMP` between them: it came
+            // to rest against another face, at a crease or a wall. The part
+            // between the two contacts is not the ball's to cut, so a jump
+            // adds no distance.
+            let jumped = |i: usize| {
+                (0..3)
+                    .map(|k| normals[i][k] * normals[i + 1][k])
+                    .sum::<f64>()
+                    < MORPH_JUMP.cos()
+            };
+            // On a triangle mesh the contact normal turns in steps, from
+            // facet to facet (in a hollow the ball rests in the edges
+            // between them), so the contacts hop, and the way through them
+            // is longer than the way along the part (measured: up to a
+            // quarter longer on a 12 mm hollow meshed to 0.01 mm). The
+            // contact is taken with the mean of the normals over half the
+            // ball's radius either side along the line (less next to a jump
+            // or the line's end, the same on both sides), which is the
+            // normal of the surface the facets stand for.
+            let window = if wide > 0. {
+                (((reach / 2.) / (wide / steps as f64)).ceil() as usize).min(steps)
+            } else {
+                0
+            };
+            let mut sums = Vec::with_capacity(steps + 2);
+            sums.push([0f64; 3]);
+            for normal in &normals {
+                let last = *sums.last().unwrap();
+                sums.push([0, 1, 2].map(|k| last[k] + normal[k]));
+            }
+            let mut contacts: Vec<[f64; 3]> = Vec::with_capacity(steps + 1);
+            let mut start = 0;
+            for end in 0..=steps {
+                if end < steps && !jumped(end) {
+                    continue;
+                }
+                for i in start..=end {
+                    let w = window.min(i - start).min(end - i);
+                    let mean = [0, 1, 2].map(|k| sums[i + w + 1][k] - sums[i - w][k]);
+                    let size = mean.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    let normal = if size > 0. {
+                        mean.map(|v| v / size)
+                    } else {
+                        normals[i]
+                    };
+                    contacts.push([0, 1, 2].map(|k| centres[i][k] - reach * normal[k]));
+                }
+                start = end + 1;
+            }
+            let mut row = Vec::with_capacity(steps + 1);
+            let mut sum = 0.;
+            row.push(0.);
+            for i in 1..=steps {
+                if !jumped(i - 1) {
+                    sum += (0..3)
+                        .map(|k| (contacts[i][k] - contacts[i - 1][k]).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
+                }
+                row.push(sum);
+            }
+            table.push(row);
+        }
+    }
+    // Distance along cross line `j` at fraction `s`, and the fraction at a
+    // distance (infinite past the line's end).
+    let measure = |j: usize, s: f64| -> f64 {
+        if table.is_empty() {
+            return s * width[j];
+        }
+        let x = s.clamp(0., 1.) * steps as f64;
+        let i = (x.floor() as usize).min(steps - 1);
+        table[j][i] + (x - i as f64) * (table[j][i + 1] - table[j][i])
+    };
+    let fraction = |j: usize, d: f64| -> f64 {
+        let row = &table[j];
+        if d >= row[steps] {
+            return f64::INFINITY;
+        }
+        let i = row.partition_point(|&v| v <= d).clamp(1, steps);
+        let (lo, hi) = (row[i - 1], row[i]);
+        let t = if hi > lo { (d - lo) / (hi - lo) } else { 0. };
+        (i as f64 - 1. + t) / steps as f64
+    };
+    let levels: Vec<f64> = if table.is_empty() {
+        let passes = ((widest / stepover).ceil() as usize).max(1);
+        (0..=passes).map(|k| k as f64 / passes as f64).collect()
+    } else {
+        let walk = |step: f64| -> Result<Vec<f64>, String> {
+            let mut out = vec![0f64];
+            loop {
+                if cancel.is_cancelled() {
+                    return Err("morph planning cancelled".into());
+                }
+                let s = *out.last().unwrap();
+                let next = (0..=n)
+                    .map(|j| fraction(j, measure(j, s) + step))
+                    .fold(f64::INFINITY, f64::min);
+                if next >= 1. {
+                    out.push(1.);
+                    return Ok(out);
+                }
+                if (next - s) * widest <= guard {
+                    return Err(format!(
+                        "morph: the surface is so steep across the passes that passes {stepover} mm apart along it are closer than the planning tolerance seen from above; leave slope_aware_stepover off here, or keep the paths off the wall"
+                    ));
+                }
+                check_points(out.len() as f64 * (n + 1) as f64, "morph passes")?;
+                out.push(next);
+            }
+        };
+        let most = walk(stepover)?;
+        // The largest step not above the stepover that takes as many passes.
+        let (mut lo, mut hi) = (stepover / 2., stepover);
+        let mut best = most.clone();
+        for _ in 0..24 {
+            let mid = 0.5 * (lo + hi);
+            let found = walk(mid)?;
+            if found.len() <= most.len() {
+                best = found;
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        best
+    };
+    let last = levels.len() - 1;
+    let mut made = Morphed {
+        levels: levels.len(),
+        ..Morphed::default()
+    };
+    let mut out = vec![];
+    // Kept stretches no closer than this many points are kept as one.
+    let bridge = (2. * stepover / (length(a).max(length(b)) / n as f64)).ceil() as usize;
+    for (k, &s) in levels.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err("morph planning cancelled".into());
+        }
+        let mut keep = vec![true; n + 1];
+        if thin && k > 0 && k < last {
+            let half = 1usize << k.trailing_zeros();
+            let (low, high) = (levels[k - half], levels[(k + half).min(last)]);
+            for (j, kept) in keep.iter_mut().enumerate() {
+                *kept = measure(j, high) - measure(j, low) > stepover * (1. + 1e-9);
+            }
+            // Short gaps between kept stretches are kept.
+            let mut j = 0;
+            while j <= n {
+                if keep[j] {
+                    j += 1;
+                    continue;
+                }
+                let start = j;
+                while j <= n && !keep[j] {
+                    j += 1;
+                }
+                if start > 0 && j <= n && j - start < bridge {
+                    keep[start..j].fill(true);
+                }
+            }
+            // A kept point alone takes a neighbour: a pass is a line.
+            for j in 0..=n {
+                let alone = keep[j] && (j == 0 || !keep[j - 1]) && (j == n || !keep[j + 1]);
+                if alone {
+                    keep[if j < n { j + 1 } else { j - 1 }] = true;
+                }
+            }
+        }
+        let mut runs: Vec<Vec<[f64; 2]>> = vec![];
+        let mut j = 0;
+        while j <= n {
+            let start = j;
+            while j <= n && keep[j] == keep[start] {
+                j += 1;
+            }
+            let points: Vec<[f64; 2]> = (start..j).map(|i| at(i, s)).collect();
+            if keep[start] {
+                runs.push(points);
+            } else {
+                // With the step on to the kept point either side.
+                let from = start.saturating_sub(1);
+                let to = j.min(n);
+                made.left_out_mm += (from..to)
+                    .map(|i| {
+                        let (p, q) = (at(i, s), at(i + 1, s));
+                        (q[0] - p[0]).hypot(q[1] - p[1])
+                    })
+                    .sum::<f64>();
+                made.left_out += 1;
+            }
+        }
+        if k % 2 == 1 {
+            runs.reverse();
+            for run in &mut runs {
+                run.reverse();
+            }
+        }
+        out.extend(runs);
+    }
+    Ok((out, made))
 }
+/// Clip a polyline to the rectangle `lo..hi`; each visible run is one pass.
 pub(crate) fn clip(points: &[[f64; 2]], lo: [f64; 2], hi: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
     let mut passes = vec![];
     let mut current: Vec<[f64; 2]> = vec![];
@@ -1318,5 +1678,236 @@ mod tests {
         assert_eq!(spokes.len(), 4);
         assert_eq!(spokes[0], vec![[1., 0.], [5., 0.]]);
         assert!((spokes[1][0][1] - 5.).abs() < 1e-12 && (spokes[1][1][1] - 1.).abs() < 1e-12);
+    }
+
+    /// The Y of each pass where it crosses X = x (passes along X).
+    fn crossing(passes: &[Vec<[f64; 2]>], x: f64) -> Vec<f64> {
+        let mut ys = vec![];
+        for pass in passes {
+            for w in pass.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if a[0] != b[0] && (a[0] - x) * (b[0] - x) <= 0. {
+                    ys.push(a[1] + (x - a[0]) / (b[0] - a[0]) * (b[1] - a[1]));
+                    break;
+                }
+            }
+        }
+        ys.sort_by(f64::total_cmp);
+        ys
+    }
+
+    #[test]
+    fn a_plain_morph_is_evenly_spaced_blends_cut_to_and_fro() {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let a = [[0., 0.], [10., 0.]];
+        let b = [[0., 4.], [10., 6.]];
+        let (passes, made) =
+            morph(&a, &b, 0.5, 0.25, None, None, 1., false, 1e-4, &cancel).unwrap();
+        // 6 mm at the widest: 12 gaps.
+        assert_eq!((passes.len(), made.levels, made.left_out), (13, 13, 0));
+        assert_eq!(passes[0].first(), Some(&[0., 0.]));
+        assert_eq!(passes[1].first().map(|p| p[0]), Some(10.));
+        let ys = crossing(&passes, 10.);
+        assert!(
+            ys.windows(2).all(|w| (w[1] - w[0] - 0.5).abs() < 1e-9),
+            "{ys:?}"
+        );
+    }
+
+    #[test]
+    fn a_slope_aware_morph_is_spaced_along_the_surface_and_not_across_a_jump() {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let a = [[0., 0.], [10., 0.]];
+        let b = [[0., 6.], [10., 6.]];
+        // A plane rising 1 in 1 across the passes: the contact of the ball
+        // moves root 2 for each 1 seen from above.
+        let r = 1.;
+        let n = [0., -(0.5f64.sqrt()), 0.5f64.sqrt()];
+        let mut plane = |p: [f64; 2]| Ok(([p[0], p[1], p[1] + r / n[2]], n));
+        let (passes, made) = morph(
+            &a,
+            &b,
+            0.5,
+            0.25,
+            None,
+            Some(&mut plane),
+            r,
+            false,
+            1e-4,
+            &cancel,
+        )
+        .unwrap();
+        // 6 root 2 = 8.49 mm along the plane: 17 gaps, each 0.499.
+        assert_eq!((passes.len(), made.levels), (18, 18));
+        let ys = crossing(&passes, 5.);
+        for w in ys.windows(2) {
+            let along = (w[1] - w[0]) * 2f64.sqrt();
+            assert!(along <= 0.5 + 1e-9 && along > 0.49, "{along}");
+        }
+        // A flat floor up to a wall at Y = 3 and a flat top 5 mm above from
+        // there on. The ball is on the floor until its centre is its radius
+        // from the wall (Y = 2); there it jumps to rest on the top's edge,
+        // which it rolls over until Y = 3, and then it is on the top. Its
+        // contact goes 2 mm along the floor, jumps to the edge, stays there,
+        // and goes 3 mm along the top: 5 mm, 10 gaps. The jump is no
+        // distance: the 5.1 mm between the two contacts would have made 10
+        // more passes, crowded at the wall.
+        let mut step = |p: [f64; 2]| {
+            Ok(if p[1] < 2. {
+                ([p[0], p[1], r], [0., 0., 1.])
+            } else if p[1] < 3. {
+                let (dy, dz) = (p[1] - 3., (1. - (p[1] - 3.).powi(2)).sqrt());
+                ([p[0], p[1], 5. + dz], [0., dy, dz])
+            } else {
+                ([p[0], p[1], 5. + r], [0., 0., 1.])
+            })
+        };
+        let (passes, made) = morph(
+            &a,
+            &b,
+            0.5,
+            0.25,
+            None,
+            Some(&mut step),
+            r,
+            false,
+            1e-4,
+            &cancel,
+        )
+        .unwrap();
+        assert!((11..=13).contains(&made.levels), "{}", made.levels);
+        assert_eq!(passes.len(), made.levels);
+    }
+
+    #[test]
+    fn crowded_passes_are_left_out_on_a_ladder_of_two() {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let a = [[0., 0.], [40., 0.]];
+        let b = [[0., 1.], [40., 8.]];
+        let (whole, plain) =
+            morph(&a, &b, 0.5, 0.25, None, None, 1., false, 1e-4, &cancel).unwrap();
+        let (thinned, made) =
+            morph(&a, &b, 0.5, 0.25, None, None, 1., true, 1e-4, &cancel).unwrap();
+        assert_eq!((plain.levels, plain.left_out, made.levels), (17, 0, 17));
+        assert!(made.left_out >= 8 && made.left_out_mm > 100., "{made:?}");
+        let length = |passes: &[Vec<[f64; 2]>]| -> f64 {
+            passes
+                .iter()
+                .flat_map(|p| p.windows(2))
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum()
+        };
+        assert!((length(&whole) - length(&thinned) - made.left_out_mm).abs() < 1e-6);
+        for k in 0..=80 {
+            let x = 0.5 * k as f64;
+            let (before, after) = (crossing(&whole, x), crossing(&thinned, x));
+            // Both paths are cut whole.
+            assert_eq!(before.len(), 17);
+            assert!((after[0] - before[0]).abs() < 1e-12);
+            assert!((after[after.len() - 1] - before[16]).abs() < 1e-12);
+            let gaps: Vec<f64> = after.windows(2).map(|w| w[1] - w[0]).collect();
+            // Never more than the stepover from the next pass.
+            assert!(gaps.iter().all(|g| *g <= 0.5 + 1e-9), "{x} {gaps:?}");
+            // Not closer than half of it, but where a short stretch was
+            // kept between two kept ones (within two stepovers along).
+            let close = gaps.iter().filter(|g| **g < 0.25 - 1e-9).count();
+            assert!(close <= 4, "{x} {gaps:?}");
+        }
+        // Where the paths are 1 mm apart, 3 passes are left of 17.
+        assert_eq!(crossing(&thinned, 0.).len(), 3);
+    }
+
+    /// Distance from a point to a polyline.
+    fn off(p: [f64; 2], line: &[[f64; 2]]) -> f64 {
+        line.windows(2)
+            .map(|w| {
+                let (d, v) = (
+                    [w[1][0] - w[0][0], w[1][1] - w[0][1]],
+                    [p[0] - w[0][0], p[1] - w[0][1]],
+                );
+                let t = ((v[0] * d[0] + v[1] * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0., 1.);
+                (v[0] - t * d[0]).hypot(v[1] - t * d[1])
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn side_curves_bound_the_passes_of_a_morph_with_four_boundaries() {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let a = [[0., 0.], [10., 0.]];
+        let b = [[0., 6.], [10., 6.]];
+        // The sides bulge outward: 2 mm at the start, 1 mm at the end.
+        let c = [[0., 0.], [-2., 3.], [0., 6.]];
+        let d = [[10., 0.], [11., 3.], [10., 6.]];
+        let (passes, made) = morph(
+            &a,
+            &b,
+            0.5,
+            0.25,
+            Some((&c, &d)),
+            None,
+            1.,
+            false,
+            1e-4,
+            &cancel,
+        )
+        .unwrap();
+        // The two paths are the first and last passes.
+        assert_eq!(passes[0].first(), Some(&[0., 0.]));
+        assert_eq!(passes[0].last(), Some(&[10., 0.]));
+        let last = &passes[passes.len() - 1];
+        assert!(off(last[0], &b) < 1e-12 && off(last[last.len() - 1], &b) < 1e-12);
+        // The longest way across is a side, 7.2 mm long: 15 gaps.
+        assert_eq!((passes.len(), made.levels), (16, 16));
+        for (k, pass) in passes.iter().enumerate() {
+            // Every pass runs from one side curve to the other.
+            let (start, end) = if k % 2 == 0 {
+                (pass[0], pass[pass.len() - 1])
+            } else {
+                (pass[pass.len() - 1], pass[0])
+            };
+            assert!(off(start, &c) < 1e-9 && off(end, &d) < 1e-9, "{k}");
+            // No point of a pass is more than the stepover from the next.
+            if let Some(next) = passes.get(k + 1) {
+                let most = pass.iter().map(|p| off(*p, next)).fold(0., f64::max);
+                assert!(most <= 0.5 + 1e-9, "{k} {most}");
+                assert!(most > 0.4, "{k} {most}");
+            }
+        }
+        // A side given the other way round is the same morph.
+        let turned = [[0., 6.], [-2., 3.], [0., 0.]];
+        let (same, _) = morph(
+            &a,
+            &b,
+            0.5,
+            0.25,
+            Some((&turned, &d)),
+            None,
+            1.,
+            false,
+            1e-4,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(same, passes);
+        // A side that does not join the paths is refused by name.
+        let loose = [[0., 0.5], [-2., 3.], [0., 6.]];
+        let error = morph(
+            &a,
+            &b,
+            0.5,
+            0.25,
+            Some((&loose, &d)),
+            None,
+            1.,
+            false,
+            1e-4,
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("start_side_path must join the two paths' starts"),
+            "{error}"
+        );
     }
 }

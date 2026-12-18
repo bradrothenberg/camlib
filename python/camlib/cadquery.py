@@ -1306,7 +1306,9 @@ def export_contact_witnesses(
 _UNSAID = object()
 
 
-def flow_paths(face, *, stepover_mm, ball_radius_mm=_UNSAID, along="u", sample_mm=0.5, zigzag=True):
+def flow_paths(
+    face, *, stepover_mm, ball_radius_mm=_UNSAID, along="u", sample_mm=0.5, zigzag=True, slope_aware_stepover=False
+):
     """Flow passes for ``camlib.Project``: the face's own parameter lines
     (``along`` "u" or "v"), seen from above, at most ``stepover_mm`` apart.
 
@@ -1329,6 +1331,13 @@ def flow_paths(face, *, stepover_mm, ball_radius_mm=_UNSAID, along="u", sample_m
     the paths on the surface mesh with its own proven clearance; the face
     only shapes them. A line that coincides with the previous one (a closed
     face's seam, or the last line reached but for rounding) is not repeated.
+
+    ``slope_aware_stepover=True`` measures the gap between the face's lines
+    on the face itself (in 3D) instead of seen from above (#43): the lines
+    are then at most ``stepover_mm`` apart along a sloped face, where lines
+    that far apart seen from above are 1 / cos(slope) farther apart on it.
+    With ``ball_radius_mm`` the ball touches the face on those lines, so
+    that is the spacing of the cut itself.
     """
     from camlib.operations import TracePath, TraceLine
 
@@ -1356,7 +1365,7 @@ def flow_paths(face, *, stepover_mm, ball_radius_mm=_UNSAID, along="u", sample_m
     def point(s, t):
         u, v = (s, t) if along == "u" else (t, s)
         p = face.positionAt(u, v)
-        return (p.x, p.y)
+        return (p.x, p.y, p.z) if slope_aware_stepover else (p.x, p.y)
 
     def line(t, n):
         return [point(u0 + (u1 - u0) * i / n, t) for i in range(n + 1)]
@@ -1397,6 +1406,7 @@ def flow_paths(face, *, stepover_mm, ball_radius_mm=_UNSAID, along="u", sample_m
                 t = v1
         lines.append(line(t, n))
         ts.append(t)
+    lines = [[p[:2] for p in points] for points in lines]
     if ball_radius_mm is not None:
         contact = _ball_on_face(face, ball_radius_mm)
         lines = [

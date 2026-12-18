@@ -237,8 +237,16 @@ def _pattern_dict(op, kind, pattern_fields):
     if kind == "project":
         pattern["paths"] = [path.to_dict() if hasattr(path, "to_dict") else path for path in pattern["paths"]]
     if kind == "morph":
-        pattern = {"from": pattern.pop("from_path"), "to": pattern.pop("to_path")}
-        pattern = {k: v.to_dict() if hasattr(v, "to_dict") else v for k, v in pattern.items()}
+        pattern = {
+            "from": pattern.pop("from_path"),
+            "to": pattern.pop("to_path"),
+            "start_side": pattern.pop("start_side_path"),
+            "end_side": pattern.pop("end_side_path"),
+            **pattern,
+        }
+        pattern = {k: v.to_dict() if hasattr(v, "to_dict") else v for k, v in pattern.items() if v is not None}
+        if not pattern["skip_crowded_passes"]:
+            pattern.pop("skip_crowded_passes")
     if pattern.get("outer_radius_mm", 0) is None:
         pattern.pop("outer_radius_mm")
     if pattern.get("max_stepover_mm", 0) is None:
@@ -778,8 +786,25 @@ class Morph:
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
+    # Passes no farther apart than stepover_mm measured along the part (#43), through the points the ball touches:
+    # more passes where the surface slopes across them. False: stepover_mm apart seen from above.
+    slope_aware_stepover: bool = field(default=False, kw_only=True)
+
+    # Where the two paths close in the passes crowd (they are the stepover apart only where the paths are farthest
+    # apart). True leaves a pass out over the stretches where the passes that stay either side of it are within a
+    # stepover of each other, so what is cut is between half a stepover and a stepover from the next pass (#43).
+    skip_crowded_passes: bool = field(default=False, kw_only=True)
+
+    # Side curves for a region with four boundaries (#43): TracePaths from from_path's start to to_path's start, and
+    # from from_path's end to to_path's end (either may run the other way). The passes then start on the first and
+    # end on the second, blended between all four (a Coons patch). Both or neither.
+    start_side_path: object | None = field(default=None, kw_only=True)
+    end_side_path: object | None = field(default=None, kw_only=True)
+
     def to_dict(self):
-        return _pattern_dict(self, "morph", ("from_path", "to_path"))
+        return _pattern_dict(
+            self, "morph", ("from_path", "to_path", "skip_crowded_passes", "start_side_path", "end_side_path")
+        )
 
 
 @dataclass(frozen=True)
