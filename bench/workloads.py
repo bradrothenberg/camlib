@@ -825,6 +825,13 @@ def _parallel():
     return _options(_roof())
 
 
+def _parallel_linked():
+    # The same rows joined at their ends by a cut along the part instead of a retract and a new entry (#693).
+    config = _options(_roof())
+    (op,) = config["operations"]
+    return dict(config, operations=(replace(op, link_within_mm=2 * op.stepover_mm),))
+
+
 def _geodesic(seed):
     def build():
         import camlib
@@ -1746,6 +1753,14 @@ WORKLOADS = (
     ),
     Workload(
         "parallel", "mill", "Parallel finishing of a roof", {"finish-roof": ("Parallel", 39)}, _parallel, _roof_target
+    ),
+    Workload(
+        "parallel-linked",
+        "mill",
+        "Parallel finishing of a roof, the rows linked along the part",
+        {"finish-roof": ("Parallel", 693)},
+        _parallel_linked,
+        _roof_target,
     ),
     Workload(
         "spiral", "mill", "Spiral finishing of a roof", {"spiral": ("Spiral", 40)}, _pattern("spiral"), _roof_target

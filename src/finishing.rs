@@ -463,6 +463,12 @@ pub struct ParallelOperation<G = SurfaceMesh> {
     /// stock, a floor the axial, a slope between them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axial_stock_to_leave_mm: Option<f64>,
+    /// Passes whose ends are within this of each other are joined by a cut
+    /// along the part in place of a retract, a rapid and a new entry (#693,
+    /// #23): see `link_passes`. None: every pass is entered and left on its
+    /// own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_within_mm: Option<f64>,
     pub path_error_mm: f64,
     pub safety_margin_mm: f64,
     pub entry_air_gap_mm: f64,
@@ -915,6 +921,102 @@ pub(crate) fn filter_runs(
     filter_runs_by::<1>(passes, spacing, |p| Ok((!keep(p)?).then_some(0))).map(|(runs, _)| runs)
 }
 
+/// Join passes whose ends are within `within` of each other (#693, #23).
+///
+/// Every pass is otherwise left by a retract and the next entered from
+/// above, however near the two are: a raster of 41 rows retracts 41 times.
+/// Here the pass that follows is joined to the one before by the straight
+/// way between their ends, which then is a chord of the pass like any
+/// other: lifted onto the part, split where it needs it, and proven for
+/// clearance and path error with the rest. A link is made only where `open`
+/// holds at every point of it `spacing` apart (the slope limits and the
+/// machining limits hold on a link as on a pass).
+///
+/// `reorder` (passes that may be cut either way, in any order: the rows of
+/// a to-and-fro raster): after each pass the next is the one with an end
+/// nearest, taken from that end, a pass that can be linked before one that
+/// cannot. Rows cut into pieces by slope limits are then cut piece by piece
+/// down one side of what divides them and back up the other, not row by row
+/// across it. Otherwise the passes keep their order and direction, and one
+/// is linked to the next where their ends are near.
+///
+/// Returns the passes and how many were joined to the one before.
+pub(crate) fn link_passes(
+    mut passes: Vec<Pass>,
+    within: f64,
+    reorder: bool,
+    spacing: f64,
+    mut open: impl FnMut([f64; 2]) -> Result<bool, String>,
+    cancel: &impl CancelSignal,
+) -> Result<(Vec<Pass>, usize), String> {
+    let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut clear = |a: [f64; 2], b: [f64; 2]| -> Result<bool, String> {
+        let gap = d(a, b);
+        if gap > within {
+            return Ok(false);
+        }
+        let n = (gap / spacing).ceil().max(1.) as usize;
+        for k in 1..n {
+            let t = k as f64 / n as f64;
+            if !open([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])])? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    passes.retain(|p| p.len() >= 2);
+    let mut out: Vec<Pass> = Vec::with_capacity(passes.len());
+    let mut links = 0;
+    let mut rest: std::collections::VecDeque<Pass> = passes.into();
+    while let Some(mut next) = rest.pop_front() {
+        if cancel.is_cancelled() {
+            return Err("pass linking cancelled".into());
+        }
+        let Some(last) = out.last_mut() else {
+            out.push(next);
+            continue;
+        };
+        let at = last[last.len() - 1];
+        let mut linked = clear(at, next[0])?;
+        if reorder {
+            // The nearest end among the passes left, first among those a
+            // link reaches. (`next` is the first of them and is put back.)
+            rest.push_front(next);
+            let mut best: Option<(bool, f64, usize, bool)> = None;
+            for (i, pass) in rest.iter().enumerate() {
+                for (reverse, end) in [(false, pass[0]), (true, pass[pass.len() - 1])] {
+                    let gap = d(at, end);
+                    // Only a candidate that could beat the best is tested.
+                    let reach = gap <= within
+                        && best.is_none_or(|(l, g, _, _)| !l || gap < g)
+                        && clear(at, end)?;
+                    let better = match best {
+                        None => true,
+                        Some((l, g, _, _)) => (reach && !l) || (reach == l && gap < g),
+                    };
+                    if better {
+                        best = Some((reach, gap, i, reverse));
+                    }
+                }
+            }
+            let (reach, _, i, reverse) = best.unwrap();
+            next = rest.remove(i).unwrap();
+            if reverse {
+                next.reverse();
+            }
+            linked = reach;
+        }
+        if linked {
+            let skip = usize::from(next[0] == at);
+            last.extend_from_slice(&next[skip..]);
+            links += 1;
+        } else {
+            out.push(next);
+        }
+    }
+    Ok((out, links))
+}
+
 /// What `filter_runs_by` left out for one reason: the length along the
 /// passes (each sample left out counts the step to the next, so to within
 /// a `spacing` at each end of a stretch) and the number of stretches.
@@ -1039,6 +1141,7 @@ impl<G> ParallelOperation<G> {
             rest_threshold_mm: self.rest_threshold_mm,
             stock_to_leave_mm: self.stock_to_leave_mm,
             axial_stock_to_leave_mm: self.axial_stock_to_leave_mm,
+            link_within_mm: self.link_within_mm,
             path_error_mm: self.path_error_mm,
             safety_margin_mm: self.safety_margin_mm,
             entry_air_gap_mm: self.entry_air_gap_mm,
@@ -1094,6 +1197,10 @@ pub struct ParallelReport {
     /// the contact slope is `slope_to_deg`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slope_boundary_passes: Option<usize>,
+    /// With `link_within_mm`: the passes joined to the one before by a cut
+    /// along the part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_passes: Option<usize>,
     /// Radial with `max_stepover_mm` (#41): the shorter spokes added between
     /// those of the angular step, and the most the angle between two was
     /// halved. `row_pitch_mm` is then the bound itself.
@@ -2100,7 +2207,36 @@ impl ParallelPlan {
                 t.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max) + air_raise > air_top
             });
         let limited = limits.is_some() || rest.is_some() || region_limits.is_some();
-        let raster_passes = op.pattern.is_raster() && angle.is_none() && (limited || omit_air);
+        let link_within = match op.link_within_mm {
+            None => None,
+            Some(within) => {
+                if matches!(
+                    op.pattern,
+                    FinishPattern::Scallop
+                        | FinishPattern::ScallopIntrinsic
+                        | FinishPattern::Geodesic { .. }
+                ) {
+                    return Err(format!(
+                        "link_within_mm does not apply to the {} pattern, which links its own passes",
+                        op.pattern.name()
+                    ));
+                }
+                if !(within.is_finite() && within > guard && within <= 4. * radius) {
+                    return Err(format!(
+                        "link_within_mm {within} must be positive and at most two cutter diameters ({})",
+                        4. * radius
+                    ));
+                }
+                Some(within)
+            }
+        };
+        // Rows that may be cut either way are also cut in the order that
+        // travels least; other patterns keep their order and direction.
+        let link_reorder = op.pattern.is_raster() && !op.one_way;
+        let mut linked_passes = None;
+        let raster_passes = op.pattern.is_raster()
+            && angle.is_none()
+            && (limited || omit_air || link_within.is_some());
         if raster_passes {
             passes = (0..rows)
                 .map(|row| {
@@ -2126,6 +2262,17 @@ impl ParallelPlan {
         }
         let mut skipped = [Skipped::default(); 3];
         let mut boundary_passes = None;
+        if let (Some(within), false, false) = (link_within, limited, passes.is_empty()) {
+            let spacing = if op.stepover_mm > 0. {
+                (op.stepover_mm / 2.).min(radius / 4.)
+            } else {
+                radius / 4.
+            };
+            let (joined, links) =
+                link_passes(passes, within, link_reorder, spacing, |_| Ok(true), cancel)?;
+            passes = joined;
+            linked_passes = Some(links);
+        }
         let rows = if limited {
             let spacing = if op.stepover_mm > 0. {
                 (op.stepover_mm / 2.).min(radius / 4.)
@@ -2198,6 +2345,21 @@ impl ParallelPlan {
             let found;
             (passes, found) = filter_runs_by::<3>(passes, spacing, |p| check(p, true))?;
             skipped = found;
+            if let Some(within) = link_within {
+                // A link may cross what the rest threshold left out (the
+                // stock there is already down), not what the slope limits
+                // or the machining limits did.
+                let (joined, links) = link_passes(
+                    passes,
+                    within,
+                    link_reorder,
+                    spacing,
+                    |p| Ok(!matches!(check(p, true)?, Some(SLOPE) | Some(LIMITS))),
+                    cancel,
+                )?;
+                passes = joined;
+                linked_passes = Some(links);
+            }
             if op.slope_boundary_pass {
                 let hi = limits.map_or(std::f64::consts::FRAC_PI_2, |(_, hi)| hi);
                 // The curves where the contact slope is the limit, cut
@@ -2302,6 +2464,7 @@ impl ParallelPlan {
             pencil_points_added: pencil_refined.map(|r| r.added),
             pencil_unrefined_chords: pencil_refined.map(|r| r.unrefined),
             slope_boundary_passes: boundary_passes,
+            linked_passes,
             radial_spokes_added: spokes.map(|s| s.added),
             radial_halvings: spokes.map(|s| s.halvings),
             scallop_height_mm: scallop.map(|(h, _)| h),
@@ -4141,6 +4304,96 @@ pub(crate) fn arc_band(xy: &[[f64; 2]], limit: f64) -> Option<([f64; 2], f64, f6
         band = band.max(shift + 2. * radius * metallic::sin(angle / 4.).powi(2) + guard);
     }
     (band <= limit).then_some((center, sweep, band))
+}
+
+#[cfg(test)]
+#[test]
+fn passes_with_near_ends_are_joined_and_rows_in_pieces_are_cut_piece_by_piece() {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let travel = |passes: &[Pass]| -> f64 {
+        passes
+            .windows(2)
+            .map(|w| {
+                let (a, b) = (w[0][w[0].len() - 1], w[1][0]);
+                (a[0] - b[0]).hypot(a[1] - b[1])
+            })
+            .sum()
+    };
+    // Four rows to and fro, 0.5 apart: one pass, in the order given.
+    let rows: Vec<Pass> = (0..4)
+        .map(|k| {
+            let y = 0.5 * k as f64;
+            if k % 2 == 0 {
+                vec![[0., y], [10., y]]
+            } else {
+                vec![[10., y], [0., y]]
+            }
+        })
+        .collect();
+    let (joined, links) =
+        link_passes(rows.clone(), 1., false, 0.25, |_| Ok(true), &cancel).unwrap();
+    assert_eq!((joined.len(), links), (1, 3));
+    assert_eq!(joined[0].len(), 8);
+    assert_eq!(joined[0][1], [10., 0.]);
+    assert_eq!(joined[0][2], [10., 0.5]);
+    // Not when the ends are farther apart than asked, nor where the way
+    // between them is closed.
+    let (apart, links) =
+        link_passes(rows.clone(), 0.4, false, 0.25, |_| Ok(true), &cancel).unwrap();
+    assert_eq!((apart.len(), links), (4, 0));
+    let (closed, links) =
+        link_passes(rows.clone(), 1., false, 0.25, |p| Ok(p[1] < 0.6), &cancel).unwrap();
+    // (Closed from Y 0.6 up: only the first link is open.)
+    assert_eq!((closed.len(), links), (3, 1));
+    // One-way rows (each from X 0): the next start is a row away, no link.
+    let one_way: Vec<Pass> = (0..4)
+        .map(|k| vec![[0., 0.5 * k as f64], [10., 0.5 * k as f64]])
+        .collect();
+    let (kept, links) =
+        link_passes(one_way.clone(), 1., false, 0.25, |_| Ok(true), &cancel).unwrap();
+    assert_eq!((kept, links), (one_way, 0));
+    // Rows cut in two by a band from X 4 to 6 that no link may cross, as a
+    // slope limit leaves them: in the order found, each row's two pieces
+    // and then the next row's. Reordered, the left pieces are cut down one
+    // side, to and fro in one pass, and then the right pieces.
+    let pieces: Vec<Pass> = (0..6)
+        .flat_map(|k| {
+            let y = 0.5 * k as f64;
+            let (left, right) = (vec![[0., y], [4., y]], vec![[6., y], [10., y]]);
+            if k % 2 == 0 {
+                [left, right]
+            } else {
+                [
+                    right.into_iter().rev().collect(),
+                    left.into_iter().rev().collect(),
+                ]
+            }
+        })
+        .collect();
+    let open = |p: [f64; 2]| Ok(!(4.0..=6.0).contains(&p[0]) || p[0] == 4. || p[0] == 6.);
+    let (in_order, links) = link_passes(pieces.clone(), 1., false, 0.25, open, &cancel).unwrap();
+    // Only at the row ends: 5 links, 7 passes, the band crossed 6 times.
+    assert_eq!((in_order.len(), links), (7, 5));
+    let (by_piece, links) = link_passes(pieces.clone(), 1., true, 0.25, open, &cancel).unwrap();
+    assert_eq!((by_piece.len(), links), (2, 10));
+    assert!(by_piece[0].iter().all(|p| p[0] <= 4.));
+    assert!(by_piece[1].iter().all(|p| p[0] >= 6.));
+    // One move across the band in place of six.
+    assert!(travel(&by_piece) <= 0.5 * travel(&in_order));
+    // Nothing is lost or cut twice: the same points, each once.
+    let mut before: Vec<[u64; 2]> = pieces
+        .iter()
+        .flatten()
+        .map(|p| [p[0].to_bits(), p[1].to_bits()])
+        .collect();
+    let mut after: Vec<[u64; 2]> = by_piece
+        .iter()
+        .flatten()
+        .map(|p| [p[0].to_bits(), p[1].to_bits()])
+        .collect();
+    before.sort_unstable();
+    after.sort_unstable();
+    assert_eq!(before, after);
 }
 
 #[cfg(test)]

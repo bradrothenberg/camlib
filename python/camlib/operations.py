@@ -107,6 +107,7 @@ class Waterline:
             'scallop_height_mm',
             'contain_by',
             'axial_stock_to_leave_mm',
+            'link_within_mm',
         ):
             if result.get(key, 0) is None:
                 result.pop(key)
@@ -195,6 +196,11 @@ class Parallel:
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
+    # Passes whose ends are within this (mm) of each other are joined by a cut along the part in place of a retract,
+    # a rapid and a new entry (#693); the rows of a to-and-fro raster are then also cut in the order that travels
+    # least. At most two cutter diameters. None: every pass is entered and left on its own.
+    link_within_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = {field: getattr(self, field) for field in self.__dataclass_fields__}
         result["reverse"] = _rows_reverse(
@@ -217,6 +223,7 @@ class Parallel:
             'scallop_height_mm',
             'contain_by',
             'axial_stock_to_leave_mm',
+            'link_within_mm',
         ):
             if result.get(key, 0) is None:
                 result.pop(key)
@@ -272,6 +279,7 @@ def _pattern_dict(op, kind, pattern_fields):
         "scallop_height_mm",
         "contain_by",
         "axial_stock_to_leave_mm",
+        "link_within_mm",
     ):
         if result.get(key, 0) is None:
             result.pop(key)
@@ -608,6 +616,11 @@ class Pencil:
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
+    # Passes whose ends are within this (mm) of each other are joined by a cut along the part in place of a retract,
+    # a rapid and a new entry (#693); the rows of a to-and-fro raster are then also cut in the order that travels
+    # least. At most two cutter diameters. None: every pass is entered and left on its own.
+    link_within_mm: float | None = field(default=None, kw_only=True)
+
     def to_dict(self):
         result = _pattern_dict(self, "pencil", ("min_angle_deg", "sample_mm", "rest_stepover_mm", "rest_passes"))
         for name in ("sample_mm", "rest_stepover_mm", "rest_passes"):
@@ -674,6 +687,11 @@ class Spiral:
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
+    # Passes whose ends are within this (mm) of each other are joined by a cut along the part in place of a retract,
+    # a rapid and a new entry (#693); the rows of a to-and-fro raster are then also cut in the order that travels
+    # least. At most two cutter diameters. None: every pass is entered and left on its own.
+    link_within_mm: float | None = field(default=None, kw_only=True)
+
     # Turns no farther apart than stepover_mm measured along the surface (#40): the pitch is made tighter where the
     # surface slopes along the spiral's radius, so the scallop is even on a dome. False: stepover_mm apart in plan.
     slope_aware_stepover: bool = field(default=False, kw_only=True)
@@ -736,6 +754,11 @@ class Radial:
 
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
+    # Passes whose ends are within this (mm) of each other are joined by a cut along the part in place of a retract,
+    # a rapid and a new entry (#693); the rows of a to-and-fro raster are then also cut in the order that travels
+    # least. At most two cutter diameters. None: every pass is entered and left on its own.
+    link_within_mm: float | None = field(default=None, kw_only=True)
 
     # The most neighbouring spokes may be apart, measured along the surface (mm, #41): shorter spokes are added
     # between those of angular_step_deg from where they are farther apart than this, so the spacing is bounded
@@ -811,6 +834,11 @@ class Morph:
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
 
+    # Passes whose ends are within this (mm) of each other are joined by a cut along the part in place of a retract,
+    # a rapid and a new entry (#693); the rows of a to-and-fro raster are then also cut in the order that travels
+    # least. At most two cutter diameters. None: every pass is entered and left on its own.
+    link_within_mm: float | None = field(default=None, kw_only=True)
+
     # Passes no farther apart than stepover_mm measured along the part (#43), through the points the ball touches:
     # more passes where the surface slopes across them. False: stepover_mm apart seen from above.
     slope_aware_stepover: bool = field(default=False, kw_only=True)
@@ -879,6 +907,11 @@ class Project:
 
     # Stock to leave on floors (mm, #618) when it differs from stock_to_leave_mm, which then is the walls' only.
     axial_stock_to_leave_mm: float | None = field(default=None, kw_only=True)
+
+    # Passes whose ends are within this (mm) of each other are joined by a cut along the part in place of a retract,
+    # a rapid and a new entry (#693); the rows of a to-and-fro raster are then also cut in the order that travels
+    # least. At most two cutter diameters. None: every pass is entered and left on its own.
+    link_within_mm: float | None = field(default=None, kw_only=True)
 
     def to_dict(self):
         return _pattern_dict(self, "project", ("paths",))

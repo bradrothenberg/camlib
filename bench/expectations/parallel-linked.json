@@ -1,0 +1,34 @@
+{
+  "name": "parallel-linked",
+  "operations": {
+    "finish-roof": {
+      "air_cut_mm": 134.697,
+      "cut_mm": 1328.667,
+      "cycle_seconds_exact_stop": 175.343,
+      "cycle_seconds_tangent": 155.375,
+      "link_mm": 0.0,
+      "moves": 3404,
+      "plunges": 3,
+      "rapid_mm": 20.769,
+      "removed_mm3": 1508.38,
+      "retracts": 6
+    }
+  },
+  "toolpath": {
+    "cycle_seconds_exact_stop": 175.343,
+    "cycle_seconds_tangent": 155.375,
+    "material": {
+      "leftover_mm3": [
+        0.0,
+        146.126
+      ],
+      "overcut_mm3": [
+        0.0,
+        99.569
+      ]
+    },
+    "moves": 3404,
+    "post_error": null,
+    "posted_blocks": 3427
+  }
+}

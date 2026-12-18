@@ -2295,6 +2295,29 @@ G2/G3 where the machine and post precision allow it, use
 `LoweringOptions(native_arcs=True)`. Existing stock, machine and
 decoded-program verification still apply to the posted output.
 
+Links between passes: every pass is left by a retract and the next entered
+from above, however near the two are (a raster of 41 rows retracts 41
+times). `link_within_mm=` (#693; on `Parallel`, `Spiral`, `Radial`, `Morph`,
+`Project` and `Pencil`) joins a pass to the one before by the straight way
+between their ends where they are no farther apart than that, at most two
+cutter diameters. The link is then a chord of the pass like any other: lifted
+onto the part, split where it needs it, proven for clearance and path error,
+and cut at the cutting feed. No link crosses what the slope limits or the
+machining limits leave out; one may cross what the rest threshold left out,
+where the stock is already down. The rows of a to-and-fro raster (not
+`one_way`, whose rows start a row's length from where the last ended) are
+also cut in the order that travels least: after each, the piece with an end
+nearest, from that end, one a link reaches before one it does not. Rows that
+slope limits cut into pieces are then cut piece by piece, down one side of
+what divides them and back up the other, instead of row by row across it.
+Other patterns keep their order and direction. The report gives
+`linked_passes`, and `rows` counts the passes left. Measured: the `parallel`
+benchmark's roof with `link_within_mm` at two stepovers, 41 retracts to 6,
+427 mm of rapid to 21, cycle time 335 s to 175 s, the same material removed
+and left; the shallow half of steep-and-shallow on a dome, 232 passes to 32
+and 8.1 m of rapid to 1.0 m. `Scallop` and `Geodesic` link their own passes
+and refuse the option.
+
 Pass direction: rows run along `axis`, stepping from the low to the high end
 of the other axis. By default they alternate (zigzag: the first row from the
 low end of `axis`, or from the high end with `reverse=True`, the next one
