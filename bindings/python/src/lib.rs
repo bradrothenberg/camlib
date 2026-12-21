@@ -523,6 +523,108 @@ fn turn_proxy_tools(setup: &str) -> PyResult<String> {
     serde_json::to_string(&setup.proxy_tools()).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+/// Stock carried into a setup with another tool axis (issue #5,
+/// `camlib::indexed`): the request as JSON and each earlier setup's packed
+/// little-endian lower/upper heights. Returns the result as JSON and the new
+/// setup's packed heights.
+#[pyfunction]
+fn carried_stock<'py>(
+    py: Python<'py>,
+    request: &str,
+    heights: Vec<Vec<u8>>,
+) -> PyResult<(String, Bound<'py, PyBytes>)> {
+    let request: camlib::indexed::Carry =
+        serde_json::from_str(request).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let mut fields = Vec::with_capacity(heights.len());
+    for raw in &heights {
+        if raw.len() % 16 != 0 {
+            return Err(PyValueError::new_err(
+                "carried stock: heights are packed lower/upper f64 pairs",
+            ));
+        }
+        fields.push(
+            raw.chunks_exact(8)
+                .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+                .collect::<Vec<f64>>(),
+        );
+    }
+    let views: Vec<&[f64]> = fields.iter().map(Vec::as_slice).collect();
+    let result = camlib::indexed::carried(&request, &views).map_err(PyValueError::new_err)?;
+    let mut packed = Vec::with_capacity(result.heights.len() * 8);
+    for value in &result.heights {
+        packed.extend_from_slice(&value.to_le_bytes());
+    }
+    let report =
+        serde_json::to_string(&result).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((report, PyBytes::new(py, &packed)))
+}
+/// Rotary kinematics (issue #2, `camlib::kinematics`): one call on a declared
+/// machine. JSON in, JSON out.
+#[pyfunction]
+fn kinematics_call(kinematics: &str, request: &str) -> PyResult<String> {
+    use camlib::kinematics::{Kinematics, Preference, Solution};
+    use camlib::motion::WorkFrame;
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum Request {
+        Validate,
+        Solve {
+            axis: [f64; 3],
+            free_deg: Option<f64>,
+        },
+        Pick {
+            solutions: Vec<Solution>,
+            previous_deg: Option<Vec<f64>>,
+            preference: Option<Preference>,
+        },
+        ToolAxisMounted {
+            angles_deg: Vec<f64>,
+        },
+        ToolAxisMachine {
+            angles_deg: Vec<f64>,
+        },
+        TableFrame {
+            angles_deg: Vec<f64>,
+            frame: WorkFrame,
+        },
+        TablePoint {
+            angles_deg: Vec<f64>,
+            point: [f64; 3],
+        },
+        MoveMinutes {
+            from_deg: Vec<f64>,
+            to_deg: Vec<f64>,
+        },
+    }
+    fn out<T: serde::Serialize>(value: Result<T, String>) -> PyResult<String> {
+        serde_json::to_string(&value.map_err(PyValueError::new_err)?)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+    let invalid = |e: serde_json::Error| PyValueError::new_err(e.to_string());
+    let kinematics: Kinematics = serde_json::from_str(kinematics).map_err(invalid)?;
+    kinematics.validate().map_err(PyValueError::new_err)?;
+    match serde_json::from_str(request).map_err(invalid)? {
+        Request::Validate => out(Ok(())),
+        Request::Solve { axis, free_deg } => out(kinematics.solve(axis, free_deg)),
+        Request::Pick {
+            solutions,
+            previous_deg,
+            preference,
+        } => out(kinematics.pick(&solutions, previous_deg.as_deref(), preference.as_ref())),
+        Request::ToolAxisMounted { angles_deg } => out(kinematics.tool_axis_mounted(&angles_deg)),
+        Request::ToolAxisMachine { angles_deg } => out(kinematics.tool_axis_machine(&angles_deg)),
+        Request::TableFrame { angles_deg, frame } => {
+            out(kinematics.table_frame(&angles_deg, &frame))
+        }
+        Request::TablePoint { angles_deg, point } => {
+            out(kinematics.table_point(&angles_deg, point))
+        }
+        Request::MoveMinutes { from_deg, to_deg } => {
+            out(kinematics.move_minutes(&from_deg, &to_deg))
+        }
+    }
+}
+
 /// A turning stock (a lathe stock state's `stock()` as JSON: its spec,
 /// cells and rings) as the stock spec of the next chucking
 /// (`TurnStock::carried`): moved along the axis, turned end for end first
@@ -3048,6 +3150,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(apply_delta, module)?)?;
     module.add_function(wrap_pyfunction!(turn_proxy_tools, module)?)?;
     module.add_function(wrap_pyfunction!(turn_stock_carried, module)?)?;
+    module.add_function(wrap_pyfunction!(kinematics_call, module)?)?;
+    module.add_function(wrap_pyfunction!(carried_stock, module)?)?;
     module.add_function(wrap_pyfunction!(turning_iso_insert, module)?)?;
     module.add_function(wrap_pyfunction!(turning_taper_section, module)?)?;
     module.add_function(wrap_pyfunction!(turning_iso_code, module)?)?;

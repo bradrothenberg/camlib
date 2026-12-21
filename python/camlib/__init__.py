@@ -226,6 +226,7 @@ _EXPORTS = {
         ("perfect_mondrian_rectangles", "perfect_mondrian_paths", "mondrian_trace", "mondrian_mark"), "mondrian"
     ),
     "WorkFrame": "motion",
+    **dict.fromkeys(("Kinematics", "RotaryAxis", "RotarySolution", "Prefer"), "kinematics"),
     **dict.fromkeys(("cutting_data", "CuttingData"), "cutting"),
     **dict.fromkeys(
         ('EngagementFeedBand', 'EngagementFeedPolicy', 'EngagementScheduledProgram', 'schedule_engagement'), 'cutting'

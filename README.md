@@ -92,7 +92,8 @@ Postprocessors: every machine is a `camlib.post.Machine` with a declared dialect
 GRBL 1.1h (with laser mode), Haas NGC, [Makera Carvera](docs/carvera-post.md), FANUC 0i-MB and FANUC lathes (system A), LNC milling (LNC-M8000),
 Siemens 808D (native and ISO) and Centroid CNC12 (mill, lathe and plasma),
 LinuxCNC QtPlasmaC and WinCNC (plasma). Not
-supported yet: 4/5-axis, undercuts.
+supported yet: continuous 5-axis, a rotary post, undercuts. Rotary kinematics and
+indexed 3+2 setups are a first increment: see [multi-axis](docs/multi-axis.md).
 Details and limits: [capabilities](docs/library-capabilities.md). Measured
 toolpath quality and engine performance for every toolpath:
 [benchmarks](docs/benchmarks.md).

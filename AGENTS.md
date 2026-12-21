@@ -52,8 +52,11 @@ Do not add these. Open an issue to discuss first if you believe one is needed.
   a machine's real values.
 - **No application integrations or adapters** for specific products. Those live
   in the applications.
-- **No 4/5-axis yet.** It is planned (see the roadmap); do not add partial
-  rotary-axis behaviour outside those issues.
+- **Multi-axis is a first increment.** Rotary kinematics (#2) and indexed
+  3+2 setups with carried stock (#5) exist; see `docs/multi-axis.md` for what
+  they do not cover (no rotary post, no machine check with a turned table).
+  Continuous five-axis motion (#6) is not started: do not add partial
+  simultaneous behaviour outside that issue.
 
 ## Correctness rules (non-negotiable)
 
