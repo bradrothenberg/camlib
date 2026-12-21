@@ -132,6 +132,10 @@ python examples/standalone_job.py out --accept-unchecked-machine  # synthetic in
 For native Windows x64 installation, build tools and PowerShell commands, see
 [Windows setup](docs/windows.md).
 
+The implicit example (`examples/implicit_job.py`) machines a part given as a
+signed field, with no mesh file: see [docs/implicit.md](docs/implicit.md). It
+needs numpy, and nTop Core only for its `--ntop` form.
+
 The CadQuery example (`examples/cadquery_job.py`) also needs CadQuery/OCP
 installed in the same Python environment. The CadQuery adapter
 (`camlib.cadquery`) supports OCP 7.9.3.1 (CadQuery 2.8) and OCP 8.0.1.1
